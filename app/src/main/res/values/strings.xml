@@ -2,12 +2,6 @@
     <string name="customizer_name" translatable="false">Yamada</string>
     <string name="customizer_description">Control centre and lock screen customization for ColorOS.</string>
     <string name="customizer_home">Home</string>
-    <string name="customizer_modules">Modules</string>
-    <string name="dashboard_device">Device</string>
-    <string name="dashboard_developer">Developer</string>
-    <string name="dashboard_donate">Support the project</string>
-    <string name="dashboard_telegram" translatable="false">Telegram</string>
-    <string name="dashboard_link_error">No app could open the link.</string>
     <string name="customizer_settings">Settings</string>
     <string name="customizer_back">Back</string>
     <string name="customizer_usage">Using the control centre</string>

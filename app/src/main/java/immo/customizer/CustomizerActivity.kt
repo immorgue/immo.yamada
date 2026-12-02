@@ -3,8 +3,6 @@ package immo.customizer
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -152,47 +150,30 @@ open class CustomizerActivity : ComponentActivity() {
         }
     }
 
-    private fun openDashboardLink(url: String) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (_: ActivityNotFoundException) {
-            toast(R.string.dashboard_link_error)
-        }
-    }
-
     @Composable
     private fun CustomizerScreen(colors: SettingsColors) {
         val connected by moduleConnection.collectAsState()
         val back = stringResource(R.string.customizer_back)
         if (page == Page.HOME) {
-            YamadaDashboard(colors) { tab, dockSpace ->
-                SettingsPage(
-                    colors, stringResource(tab.label), back, onBack = null,
-                    expandedTitle = tab == DashboardTab.MODULES, bottomOverlay = dockSpace,
-                    headerEffect = if (tab == DashboardTab.HOME) SettingsHeaderEffect.NONE else SettingsHeaderEffect.FROSTED,
-                    toolbarActions = {
-                        if (tab == DashboardTab.HOME) {
-                            IconButton(onClick = { openPage(Page.SETTINGS) }, material = true) {
-                                Icon(
-                                    painterResource(R.drawable.ic_dashboard_settings),
-                                    contentDescription = stringResource(R.string.customizer_settings),
-                                    modifier = Modifier.size(22.dp),
-                                    tint = colors.primary,
-                                )
-                            }
-                        }
-                    },
-                ) {
-                    when (tab) {
-                        DashboardTab.HOME -> HomeContent(colors, connected)
-                        DashboardTab.MODULES -> ModulesContent(colors, connected)
+            // 앱을 열면 바로 컨트롤센터 옵션을 보여준다.
+            SettingsPage(
+                colors, stringResource(R.string.control_centre), back, onBack = null,
+                toolbarActions = {
+                    IconButton(onClick = { openPage(Page.SETTINGS) }, material = true) {
+                        Icon(
+                            painterResource(R.drawable.ic_dashboard_settings),
+                            contentDescription = stringResource(R.string.customizer_settings),
+                            modifier = Modifier.size(22.dp),
+                            tint = colors.primary,
+                        )
                     }
-                }
+                },
+            ) {
+                GridContent(colors, connected)
             }
             return
         }
         var includeLogs by rememberSaveable { mutableStateOf(true) }
-        var cascade by rememberSaveable { mutableIntStateOf(PanelSettings.configuredCascade(this)) }
         val title = stringResource(when (page) {
             Page.HOME -> R.string.customizer_home
             Page.GRID -> R.string.control_centre
@@ -201,41 +182,7 @@ open class CustomizerActivity : ComponentActivity() {
         SettingsPage(colors, title, back, onBack = ::finish) {
             when (page) {
                 Page.HOME -> Unit
-                Page.GRID -> {
-                    SettingsGroup(colors) {
-                        SettingsToggle(
-                            stringResource(R.string.enable_grid), stringResource(R.string.enable_grid_help), gridEnabled,
-                        ) { checked ->
-                            if (PanelSettings.setConfigured(this@CustomizerActivity, checked)) gridEnabled = checked
-                            else toast(R.string.customizer_save_error)
-                        }
-                    }
-                    SettingsGroup(colors) {
-                        SettingsRow(colors, stringResource(R.string.grid_opening_cascade),
-                            stringResource(R.string.grid_opening_cascade_value, cascade))
-                        Slider(
-                            value = cascade.toFloat(),
-                            onValueChange = { cascade = it.roundToInt() },
-                            onValueChangeFinished = {
-                                if (!PanelSettings.setCascade(this@CustomizerActivity, cascade)) {
-                                    cascade = PanelSettings.configuredCascade(this@CustomizerActivity)
-                                    toast(R.string.customizer_save_error)
-                                }
-                            },
-                            valueRange = 0f..200f,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-                        )
-                    }
-                    SettingsGroup(colors, stringResource(R.string.customizer_usage)) {
-                        SettingsRow(colors, stringResource(R.string.grid_edit_title), stringResource(R.string.grid_edit_help))
-                        SettingsDivider(colors)
-                        SettingsRow(colors, stringResource(R.string.grid_resize_title), stringResource(R.string.grid_resize_help))
-                        SettingsDivider(colors)
-                        SettingsRow(colors, stringResource(R.string.grid_pages_title), stringResource(R.string.grid_pages_help))
-                    }
-                    if (!connected) SettingsNote(colors, stringResource(R.string.lsposed_help))
-                    if (standaloneGrid && !gridEnabled) SettingsNote(colors, stringResource(R.string.grid_legacy_help))
-                }
+                Page.GRID -> GridContent(colors, connected)
                 Page.SETTINGS -> {
                     SettingsGroup(colors, stringResource(R.string.customizer_diagnostics)) {
                         SettingsRow(
@@ -305,41 +252,41 @@ open class CustomizerActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun HomeContent(colors: SettingsColors, connected: Boolean) {
-        YamadaHero(version)
+    private fun GridContent(colors: SettingsColors, connected: Boolean) {
+        var cascade by rememberSaveable { mutableIntStateOf(PanelSettings.configuredCascade(this)) }
         SettingsGroup(colors) {
-            SettingsRow(
-                colors, "LSPosed",
-                summary = if (!connected) stringResource(R.string.lsposed_help) else null,
-                value = stringResource(if (connected) R.string.lsposed_connected else R.string.lsposed_disconnected),
-            )
-            SettingsDivider(colors)
-            val model = Build.MODEL
-            val device = if (model.startsWith(Build.MANUFACTURER, ignoreCase = true)) model
-                else "${Build.MANUFACTURER} $model"
-            SettingsRow(colors, stringResource(R.string.dashboard_device), value = device)
-            SettingsDivider(colors)
-            SettingsRow(colors, stringResource(R.string.dashboard_developer), value = "@immorgue")
-            SettingsDivider(colors)
-            SettingsRow(colors, stringResource(R.string.dashboard_telegram), onClick = {
-                openDashboardLink("https://t.me/CherryPickIcons")
-            })
-            SettingsDivider(colors)
-            SettingsRow(colors, stringResource(R.string.dashboard_donate), onClick = {
-                openDashboardLink("https://pay.cloudtips.ru/p/e6230fb4")
-            })
+            SettingsToggle(
+                stringResource(R.string.enable_grid), stringResource(R.string.enable_grid_help), gridEnabled,
+            ) { checked ->
+                if (PanelSettings.setConfigured(this@CustomizerActivity, checked)) gridEnabled = checked
+                else toast(R.string.customizer_save_error)
+            }
         }
-    }
-
-    @Composable
-    private fun ModulesContent(colors: SettingsColors, connected: Boolean) {
         SettingsGroup(colors) {
-            SettingsRow(
-                colors, stringResource(R.string.control_centre), stringResource(R.string.control_centre_summary),
-                icon = SettingsIcon.GRID, onClick = { openPage(Page.GRID) },
+            SettingsRow(colors, stringResource(R.string.grid_opening_cascade),
+                stringResource(R.string.grid_opening_cascade_value, cascade))
+            Slider(
+                value = cascade.toFloat(),
+                onValueChange = { cascade = it.roundToInt() },
+                onValueChangeFinished = {
+                    if (!PanelSettings.setCascade(this@CustomizerActivity, cascade)) {
+                        cascade = PanelSettings.configuredCascade(this@CustomizerActivity)
+                        toast(R.string.customizer_save_error)
+                    }
+                },
+                valueRange = 0f..200f,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
             )
+        }
+        SettingsGroup(colors, stringResource(R.string.customizer_usage)) {
+            SettingsRow(colors, stringResource(R.string.grid_edit_title), stringResource(R.string.grid_edit_help))
+            SettingsDivider(colors)
+            SettingsRow(colors, stringResource(R.string.grid_resize_title), stringResource(R.string.grid_resize_help))
+            SettingsDivider(colors)
+            SettingsRow(colors, stringResource(R.string.grid_pages_title), stringResource(R.string.grid_pages_help))
         }
         if (!connected) SettingsNote(colors, stringResource(R.string.lsposed_help))
+        if (standaloneGrid && !gridEnabled) SettingsNote(colors, stringResource(R.string.grid_legacy_help))
     }
 }
 
