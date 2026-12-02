@@ -74,6 +74,8 @@ final class TileGrid extends ViewGroup {
     private float stockLabelSize = -1;
     private Typeface stockLabelFont;
     private boolean tileNames = true;
+    // 이름이 들어갈 자리를 만들기 위해 1×1 동그라미를 칸보다 조금 작게(위쪽 맞춤) 그린다.
+    private static final float COMPACT_CIRCLE_SCALE = .86f;
     private final int resizeOvertravel;
     private final int touchSlop;
     private final RectF resizeStart = new RectF();
@@ -281,6 +283,7 @@ final class TileGrid extends ViewGroup {
             view.destination.set(x, y, x + w, y + h);
             if (view != gesture) {
                 view.syncRenderer(cell.span());
+                view.applyCompactInset();
                 view.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
             }
@@ -859,6 +862,11 @@ final class TileGrid extends ViewGroup {
         if (tileNames == show) return;
         tileNames = show;
         for (TileView view : views) view.caption.invalidate();
+        requestLayout();
+    }
+
+    private int compactCircle() {
+        return tileNames ? Math.round(unit * COMPACT_CIRCLE_SCALE) : -1;
     }
 
     // ColorOS가 1×1 타일 이름에 쓰는 글자 크기와 글꼴을 그대로 가져온다.
@@ -1379,6 +1387,7 @@ final class TileGrid extends ViewGroup {
                 }
                 renderer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 material.addView(renderer, new FrameLayout.LayoutParams(-1, -1));
+                if (slot == 0) applyCompactInset();
             }
             return renderer;
         }
@@ -1501,6 +1510,18 @@ final class TileGrid extends ViewGroup {
             caption.invalidate();
         }
 
+        void applyCompactInset() {
+            View compact = renderers[0];
+            if (compact == null || activeMorph) return;
+            int size = compactCircle();
+            ViewGroup.LayoutParams current = compact.getLayoutParams();
+            int want = size > 0 ? size : -1;
+            if (current != null && current.width == want && current.height == want) return;
+            compact.setLayoutParams(size > 0
+                    ? new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.CENTER_HORIZONTAL)
+                    : new FrameLayout.LayoutParams(-1, -1));
+        }
+
         private void endActiveMorph() {
             if (!activeMorph) return;
             activeMorph = false;
@@ -1511,6 +1532,7 @@ final class TileGrid extends ViewGroup {
             compact.setScaleY(1);
             compact.resetPivot();
             compact.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+            applyCompactInset();
             if (rendererContent[0] != null) {
                 rendererContent[0].setVisibility(morphGlyphVisibility);
             }
@@ -1813,7 +1835,10 @@ final class TileGrid extends ViewGroup {
             CharSequence line = TextUtils.ellipsize(state.label(), text, maxWidth, TextUtils.TruncateAt.END);
             Paint.FontMetrics metrics = text.getFontMetrics();
             // 글자 세로 가운데를 동그라미 바로 아래(칸 사이 여백)에 맞춘다.
-            float center = h + dp(SMALL_LABEL_BASELINE_DP) - dp(5);
+            int circle = compactCircle();
+            float circleBottom = circle > 0 && nativeView != null ? Math.min(h, circle) : h;
+            // 동그라미 아래 끝과 다음 줄 사이의 가운데
+            float center = (circleBottom + h + gap) / 2;
             float baseline = center - (metrics.ascent + metrics.descent) / 2;
             canvas.drawText(line, 0, line.length(), w / 2, baseline, text);
             text.setTextAlign(Paint.Align.LEFT);
