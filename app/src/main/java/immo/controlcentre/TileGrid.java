@@ -65,6 +65,7 @@ final class TileGrid extends ViewGroup {
     private final Set<TileLayout.Cell> manuallyPlaced = new HashSet<>();
     private final boolean[] joinedRows = new boolean[TileLayout.MAX_SAVED_ROWS];
     private final int gap;
+    private static final float SMALL_LABEL_BASELINE_DP = 9;
     private final int resizeOvertravel;
     private final int touchSlop;
     private final RectF resizeStart = new RectF();
@@ -1698,6 +1699,7 @@ final class TileGrid extends ViewGroup {
         private void drawCaptions(Canvas canvas, float w, float h, float alphaMultiplier) {
             float wide = blending ? widthBlend : renderedSpan.columns() == 2 ? 1 : 0;
             float tall = blending ? heightBlend : renderedSpan.rows() == 2 ? 1 : 0;
+            drawSmallLabel(canvas, w, h, (1 - tall) * (1 - wide) * alphaMultiplier);
             float visible = (1 - (1 - tall) * (1 - wide)) * alphaMultiplier;
             if (visible < .005f) return;
             float start = Math.min(dp(65), w * .46f);
@@ -1733,6 +1735,19 @@ final class TileGrid extends ViewGroup {
                 text.setTextAlign(Paint.Align.CENTER);
                 canvas.drawText(state.glyph(), ix, iy - (text.ascent() + text.descent()) / 2, text);
             }
+        }
+
+        // 1×1 타일은 동그라미 아래(칸 사이 여백)에 이름을 가운데 정렬로 그린다.
+        private void drawSmallLabel(Canvas canvas, float w, float h, float visible) {
+            if (visible < .005f || state == null || TextUtils.isEmpty(state.label())) return;
+            text.setColor((Math.round(255 * visible * .92f) << 24) | 0xf5f5f5);
+            text.setTextSize(sp(12));
+            text.setTypeface(LABEL_FONT);
+            text.setTextAlign(Paint.Align.CENTER);
+            float maxWidth = w + gap - dp(4);
+            CharSequence line = TextUtils.ellipsize(state.label(), text, maxWidth, TextUtils.TruncateAt.END);
+            canvas.drawText(line, 0, line.length(), w / 2, h + dp(SMALL_LABEL_BASELINE_DP), text);
+            text.setTextAlign(Paint.Align.LEFT);
         }
 
         private void drawText(Canvas canvas, CharSequence content, float left, float baseline, float maxWidth,
