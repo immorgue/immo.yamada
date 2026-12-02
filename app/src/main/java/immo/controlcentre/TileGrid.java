@@ -1042,6 +1042,12 @@ final class TileGrid extends ViewGroup {
                 draggableControl = !grid.editing && !grid.isDeviceLocked.getAsBoolean() && tile != null
                         && (tile.source instanceof NativeWidgets.Slider
                         || tile.source instanceof NativeWidgets.Media && tile.cell.span().rows() > 1);
+                // 벨소리 3단 선택 타일은 좌우로 밀어서 모드를 바꾸므로 페이지 넘김·패널 전환이 가로채지 않게 잠근다.
+                if (!grid.editing && !grid.isDeviceLocked.getAsBoolean() && tile != null
+                        && tile.source instanceof NativeTile nativeTile && nativeTile.isThreeStageView(tile.nativeView)) {
+                    draggableControl = true;
+                    controlGestureLocked = true;
+                }
                 resetPageLag();
             }
             boolean handled = super.dispatchTouchEvent(event);
@@ -1880,35 +1886,26 @@ final class TileGrid extends ViewGroup {
         }
 
         private void createTileName() {
-            View host = null;
-            TextView label = null;
+            // 순정 QsLabelView는 자체 측정·말줄임 규칙 때문에 칸 밖에서 "…"로 줄어들어,
+            // 글꼴만 순정 뷰에서 가져오고 표시는 일반 TextView로 한다.
+            TextView label = new TextView(getContext());
+            label.setTypeface(LABEL_FONT);
             if (stockLabel != null) {
                 try {
-                    host = (View) stockLabel.newInstance(getContext());
-                    label = (TextView) stockLabelText.invoke(host);
+                    View stock = (View) stockLabel.newInstance(getContext());
+                    TextView stockText = (TextView) stockLabelText.invoke(stock);
+                    if (stockText.getTypeface() != null) label.setTypeface(stockText.getTypeface());
+                    label.setLetterSpacing(stockText.getLetterSpacing());
                 } catch (ReflectiveOperationException | RuntimeException error) {
                     Log.d(ControlCentreModule.TAG, "Stock tile label unavailable", error);
-                    host = null;
-                    label = null;
                 }
             }
-            if (label == null) {
-                label = new TextView(getContext());
-                label.setTypeface(LABEL_FONT);
-                host = label;
-            }
+            View host = label;
             label.setTextSize(TypedValue.COMPLEX_UNIT_PX, tileNameTextSize);
             label.setSingleLine(true);
             label.setEllipsize(TextUtils.TruncateAt.END);
             label.setGravity(Gravity.CENTER);
             label.setIncludeFontPadding(false);
-            if (label != host) {
-                ViewGroup.LayoutParams inner = label.getLayoutParams();
-                if (inner != null) {
-                    inner.width = ViewGroup.LayoutParams.MATCH_PARENT;
-                    label.setLayoutParams(inner);
-                }
-            }
             host.setPadding(0, 0, 0, 0);
             if (host instanceof ViewGroup group) {
                 group.setClipChildren(false);
