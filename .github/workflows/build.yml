@@ -13,6 +13,21 @@ jobs:
           java-version: 21
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager --licenses > /dev/null || true
+      # 매 빌드마다 새 디버그 키가 생기면 업데이트 설치가 막힌다.
+      # 처음 만든 디버그 키를 Actions 캐시에 보관해 계속 같은 키로 서명한다(저장소에는 올리지 않음).
+      - name: Restore debug signing key
+        id: debug-key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: yamada-debug-keystore-v1
+      - name: Create debug signing key
+        if: steps.debug-key.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -keystore ~/.android/debug.keystore -storetype PKCS12 \
+            -alias androiddebugkey -storepass android -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - name: Prepare release signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
