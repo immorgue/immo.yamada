@@ -23,6 +23,9 @@ import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.util.TypedValue;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
 import android.view.animation.DecelerateInterpolator;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -70,12 +73,11 @@ final class TileGrid extends ViewGroup {
     private static final float SMALL_LABEL_BASELINE_DP = 9;
     private static final float SMALL_LABEL_SIZE_SP = 8;
     private static final String STOCK_TILE_UI = "com.oplus.systemui.plugins.qs.customize.view.tile.";
-    // ColorOS 순정 1×1 타일 이름 글자 크기·글꼴 (못 읽으면 기본값 사용)
-    private float stockLabelSize = -1;
-    private Typeface stockLabelFont;
+    // ColorOS 순정 1×1 타일 이름 뷰(QsLabelView)와 그 치수
+    private Constructor<?> stockLabel;
+    private Method stockLabelText;
+    private int tileNameTextSize, tileNameLineHeight, tileNameTop;
     private boolean tileNames = true;
-    // 이름이 들어갈 자리를 만들기 위해 1×1 동그라미를 칸보다 조금 작게(위쪽 맞춤) 그린다.
-    private static final float COMPACT_CIRCLE_SCALE = .86f;
     private final int resizeOvertravel;
     private final int touchSlop;
     private final RectF resizeStart = new RectF();
@@ -284,8 +286,11 @@ final class TileGrid extends ViewGroup {
             if (view != gesture) {
                 view.syncRenderer(cell.span());
                 view.applyCompactInset();
+                view.updateTileName();
                 view.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+            } else {
+                view.updateTileName();
             }
             rows = Math.max(rows, cell.row() + cell.span().rows());
             if (cell.span().rows() == 2) joinedRows[cell.row()] = true;
@@ -481,6 +486,7 @@ final class TileGrid extends ViewGroup {
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 }
                 moving = true;
+                view.updateTileName();
                 dragDx = dx;
                 dragDy = dy;
                 moveDragTile(view);
@@ -866,11 +872,13 @@ final class TileGrid extends ViewGroup {
     }
 
     private int compactCircle() {
-        return tileNames ? Math.round(unit * COMPACT_CIRCLE_SCALE) : -1;
+        return tileNames ? unit - compactLabelInset() : -1;
     }
 
-    // ColorOS가 1×1 타일 이름에 쓰는 글자 크기와 글꼴을 그대로 가져온다.
+    // ColorOS가 1×1 타일 이름에 쓰는 순정 이름 뷰와 글자 크기·줄 높이·위 여백을 가져온다.
     void useStockLabels(ClassLoader loader) {
+        tileNameTextSize = Math.round(sp(SMALL_LABEL_SIZE_SP));
+        tileNameLineHeight = dp(14);
         try {
             Class<?> config = loader.loadClass(STOCK_TILE_UI + "TextSizeConfig");
             Object instance;
@@ -881,26 +889,41 @@ final class TileGrid extends ViewGroup {
                 instance = holder.getClass().getMethod("getInstance", Context.class).invoke(holder, getContext());
             }
             Object compact = instance.getClass().getMethod("getOneXOneConfig").invoke(instance);
-            float size = ((Number) compact.getClass().getMethod("getTextSize").invoke(compact)).floatValue();
-            if (size > 0) stockLabelSize = size;
+            tileNameTextSize = ((Number) compact.getClass().getMethod("getTextSize").invoke(compact)).intValue();
+            tileNameLineHeight = ((Number) compact.getClass().getMethod("getTextLineHeight").invoke(compact)).intValue();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            int id = getResources().getIdentifier("qs_one_x_one_label_text_size", "dimen",
-                    getContext().getPackageName());
-            if (id != 0) stockLabelSize = getResources().getDimensionPixelSize(id);
             Log.d(ControlCentreModule.TAG, "Stock label metrics unavailable", error);
+            tileNameTextSize = stockDimension("qs_one_x_one_label_text_size", tileNameTextSize);
+            tileNameLineHeight = stockDimension("qs_one_x_one_label_line_height", tileNameLineHeight);
         }
+        if (tileNameTextSize < dp(6) || tileNameTextSize > dp(24)) tileNameTextSize = Math.round(sp(SMALL_LABEL_SIZE_SP));
+        if (tileNameLineHeight < tileNameTextSize) tileNameLineHeight = Math.round(tileNameTextSize * 1.3f);
+        tileNameTop = stockDimension("qs_one_x_one_label_margin_top", dp(4));
         try {
-            View label = (View) loader.loadClass(STOCK_TILE_UI + "QsLabelView")
-                    .getConstructor(Context.class).newInstance(getContext());
-            TextView text = (TextView) label.getClass().getMethod("getTextView").invoke(label);
-            stockLabelFont = text.getTypeface();
-            if (stockLabelSize <= 0) stockLabelSize = text.getTextSize();
+            Class<?> label = loader.loadClass(STOCK_TILE_UI + "QsLabelView");
+            stockLabel = label.getConstructor(Context.class);
+            stockLabelText = label.getMethod("getTextView");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.d(ControlCentreModule.TAG, "Stock tile label unavailable", error);
+            stockLabel = null;
+            stockLabelText = null;
         }
-        // 비정상 값이면 기본 크기로
-        if (stockLabelSize < dp(6) || stockLabelSize > dp(24)) stockLabelSize = -1;
-        for (TileView view : views) view.caption.invalidate();
+        requestLayout();
+    }
+
+    private int stockDimension(String name, int fallback) {
+        try {
+            int id = getResources().getIdentifier(name, "dimen", getContext().getPackageName());
+            return id != 0 ? getResources().getDimensionPixelSize(id) : fallback;
+        } catch (RuntimeException missing) {
+            return fallback;
+        }
+    }
+
+    // 이름 줄 높이만큼 동그라미를 줄인다. 칸 사이 여백도 이름 자리로 함께 쓴다.
+    private int compactLabelInset() {
+        int needed = tileNameTop + tileNameLineHeight - gap + dp(2);
+        return Math.max(0, Math.min(unit / 4, needed));
     }
 
     void settleVerticalRows() {
@@ -1591,6 +1614,7 @@ final class TileGrid extends ViewGroup {
                 setStateDescription(next.status());
                 material.invalidate();
                 caption.invalidate();
+                updateTileName();
             });
         }
 
@@ -1786,7 +1810,6 @@ final class TileGrid extends ViewGroup {
         private void drawCaptions(Canvas canvas, float w, float h, float alphaMultiplier) {
             float wide = blending ? widthBlend : renderedSpan.columns() == 2 ? 1 : 0;
             float tall = blending ? heightBlend : renderedSpan.rows() == 2 ? 1 : 0;
-            drawSmallLabel(canvas, w, h, (1 - tall) * (1 - wide) * alphaMultiplier);
             float visible = (1 - (1 - tall) * (1 - wide)) * alphaMultiplier;
             if (visible < .005f) return;
             float start = Math.min(dp(65), w * .46f);
@@ -1824,24 +1847,71 @@ final class TileGrid extends ViewGroup {
             }
         }
 
-        // 1×1 타일은 동그라미 아래(칸 사이 여백)에 이름을 가운데 정렬로 그린다.
-        private void drawSmallLabel(Canvas canvas, float w, float h, float visible) {
-            if (!tileNames || visible < .005f || state == null || TextUtils.isEmpty(state.label())) return;
-            text.setColor((Math.round(255 * visible * .92f) << 24) | 0xf5f5f5);
-            text.setTextSize(stockLabelSize > 0 ? stockLabelSize : sp(SMALL_LABEL_SIZE_SP));
-            text.setTypeface(stockLabelFont != null ? stockLabelFont : LABEL_FONT);
-            text.setTextAlign(Paint.Align.CENTER);
-            float maxWidth = w + gap - dp(4);
-            CharSequence line = TextUtils.ellipsize(state.label(), text, maxWidth, TextUtils.TruncateAt.END);
-            Paint.FontMetrics metrics = text.getFontMetrics();
-            // 글자 세로 가운데를 동그라미 바로 아래(칸 사이 여백)에 맞춘다.
-            int circle = compactCircle();
-            float circleBottom = circle > 0 && nativeView != null ? Math.min(h, circle) : h;
-            // 동그라미 아래 끝과 다음 줄 사이의 가운데
-            float center = (circleBottom + h + gap) / 2;
-            float baseline = center - (metrics.ascent + metrics.descent) / 2;
-            canvas.drawText(line, 0, line.length(), w / 2, baseline, text);
-            text.setTextAlign(Paint.Align.LEFT);
+        View tileNameHost;
+        TextView tileName;
+
+        // 1×1 타일 이름: ColorOS 순정 QsLabelView를 동그라미 아래에 붙인다(안 되면 일반 TextView).
+        void updateTileName() {
+            boolean show = tileNames && source instanceof NativeTile && nativeView != null
+                    && TileLayout.Span.SMALL.equals(renderedSpan) && !blending
+                    && !(gesture == this && (moving || resizing))
+                    && state != null && !TextUtils.isEmpty(state.label());
+            if (!show) {
+                if (tileNameHost != null && tileNameHost.getVisibility() != GONE) tileNameHost.setVisibility(GONE);
+                return;
+            }
+            if (tileNameHost == null) createTileName();
+            if (tileNameHost == null) return;
+            int width = unit + gap;
+            int top = compactCircle() + tileNameTop;
+            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) tileNameHost.getLayoutParams();
+            if (params.width != width || params.topMargin != top) {
+                params.width = width;
+                params.topMargin = top;
+                tileNameHost.setLayoutParams(params);
+            }
+            if (!TextUtils.equals(tileName.getText(), state.label())) tileName.setText(state.label());
+            tileName.setTextColor(state.state() == 0 ? 0x99ffffff : 0xe6ffffff);
+            if (tileNameHost.getVisibility() != VISIBLE) tileNameHost.setVisibility(VISIBLE);
+        }
+
+        private void createTileName() {
+            View host = null;
+            TextView label = null;
+            if (stockLabel != null) {
+                try {
+                    host = (View) stockLabel.newInstance(getContext());
+                    label = (TextView) stockLabelText.invoke(host);
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    Log.d(ControlCentreModule.TAG, "Stock tile label unavailable", error);
+                    host = null;
+                    label = null;
+                }
+            }
+            if (label == null) {
+                label = new TextView(getContext());
+                label.setTypeface(LABEL_FONT);
+                host = label;
+            }
+            label.setTextSize(TypedValue.COMPLEX_UNIT_PX, tileNameTextSize);
+            label.setSingleLine(true);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setGravity(Gravity.CENTER);
+            label.setIncludeFontPadding(false);
+            if (label != host) {
+                ViewGroup.LayoutParams inner = label.getLayoutParams();
+                if (inner != null) {
+                    inner.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                    label.setLayoutParams(inner);
+                }
+            }
+            host.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            host.setClickable(false);
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(unit + gap,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            verticalContent.addView(host, params);
+            tileNameHost = host;
+            tileName = label;
         }
 
         private void drawText(Canvas canvas, CharSequence content, float left, float baseline, float maxWidth,
