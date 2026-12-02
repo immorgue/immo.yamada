@@ -78,6 +78,7 @@ final class TileGrid extends ViewGroup {
     private Method stockLabelText;
     private int tileNameTextSize, tileNameLineHeight, tileNameTop;
     private boolean tileNames = true;
+    private static final float TILE_NAME_SLACK_DP = 4;
     private final int resizeOvertravel;
     private final int touchSlop;
     private final RectF resizeStart = new RectF();
@@ -1863,10 +1864,13 @@ final class TileGrid extends ViewGroup {
             if (tileNameHost == null) createTileName();
             if (tileNameHost == null) return;
             int width = unit + gap;
-            int top = compactCircle() + tileNameTop;
+            // 칸 높이보다 아래로 나가므로 높이를 직접 정해야 FrameLayout이 남은 높이로 잘라내지 않는다.
+            int height = tileNameLineHeight + 2 * dp(TILE_NAME_SLACK_DP);
+            int top = compactCircle() + tileNameTop - dp(TILE_NAME_SLACK_DP);
             FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) tileNameHost.getLayoutParams();
-            if (params.width != width || params.topMargin != top) {
+            if (params.width != width || params.height != height || params.topMargin != top) {
                 params.width = width;
+                params.height = height;
                 params.topMargin = top;
                 tileNameHost.setLayoutParams(params);
             }
@@ -1905,10 +1909,22 @@ final class TileGrid extends ViewGroup {
                     label.setLayoutParams(inner);
                 }
             }
+            host.setPadding(0, 0, 0, 0);
+            if (host instanceof ViewGroup group) {
+                group.setClipChildren(false);
+                group.setClipToPadding(false);
+            }
+            if (label != host) {
+                ViewGroup.LayoutParams inner = label.getLayoutParams();
+                if (inner != null) {
+                    inner.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                    label.setLayoutParams(inner);
+                }
+            }
             host.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             host.setClickable(false);
             FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(unit + gap,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                    tileNameLineHeight + 2 * dp(TILE_NAME_SLACK_DP), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             verticalContent.addView(host, params);
             tileNameHost = host;
             tileName = label;
