@@ -66,6 +66,7 @@ final class TileGrid extends ViewGroup {
     private final boolean[] joinedRows = new boolean[TileLayout.MAX_SAVED_ROWS];
     private final int gap;
     private static final float SMALL_LABEL_BASELINE_DP = 9;
+    private static final float SMALL_LABEL_SIZE_SP = 9;
     private final int resizeOvertravel;
     private final int touchSlop;
     private final RectF resizeStart = new RectF();
@@ -1741,7 +1742,7 @@ final class TileGrid extends ViewGroup {
         private void drawSmallLabel(Canvas canvas, float w, float h, float visible) {
             if (visible < .005f || state == null || TextUtils.isEmpty(state.label())) return;
             text.setColor((Math.round(255 * visible * .92f) << 24) | 0xf5f5f5);
-            text.setTextSize(sp(12));
+            text.setTextSize(sp(SMALL_LABEL_SIZE_SP));
             text.setTypeface(LABEL_FONT);
             text.setTextAlign(Paint.Align.CENTER);
             float maxWidth = w + gap - dp(4);
