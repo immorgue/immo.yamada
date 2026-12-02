@@ -1872,7 +1872,8 @@ final class TileGrid extends ViewGroup {
             int width = unit + gap;
             // 칸 높이보다 아래로 나가므로 높이를 직접 정해야 FrameLayout이 남은 높이로 잘라내지 않는다.
             int height = tileNameLineHeight + 2 * dp(TILE_NAME_SLACK_DP);
-            int top = compactCircle() + tileNameTop - dp(TILE_NAME_SLACK_DP);
+            // 다음 줄 위쪽에서 순정 위 여백만큼 띄운 자리에 이름 줄을 둔다(동그라미 쪽으로 붙임).
+            int top = unit + gap - tileNameTop - tileNameLineHeight - dp(TILE_NAME_SLACK_DP);
             FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) tileNameHost.getLayoutParams();
             if (params.width != width || params.height != height || params.topMargin != top) {
                 params.width = width;
