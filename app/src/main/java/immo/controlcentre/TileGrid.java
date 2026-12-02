@@ -20,6 +20,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -251,6 +252,9 @@ final class TileGrid extends ViewGroup {
     }
 
     void dispose() {
+        removeCallbacks(restoreAncestorClipping);
+        lifted = null;
+        restoreAncestorClipping();
         setListening(false);
         for (TileView view : views) {
             view.cancelMotion();
@@ -363,8 +367,79 @@ final class TileGrid extends ViewGroup {
     }
 
     @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+        // 끄는(크기 조절하는) 타일은 Pager가 잘라내기 바깥에서 맨 위에 따로 그린다.
+        if (child == lifted && !liftedPass && liftsGesture()) return false;
         return (nativeSwipePage < 0 || layout.page(((TileView) child).cell) == nativeSwipePage)
                 && super.drawChild(canvas, child, drawingTime);
+    }
+
+    private final List<Runnable> clipRestorers = new ArrayList<>();
+    private final Runnable restoreAncestorClipping = this::restoreAncestorClipping;
+    private static final long CLIP_RESTORE_DELAY_MS = 450;
+    private boolean liftedPass;
+    private View lifted;
+
+    private boolean liftsGesture() {
+        return lifted != null && lifted.getParent() == this && getParent() instanceof Pager;
+    }
+
+    void drawLiftedTile(Canvas canvas, long drawingTime) {
+        if (!liftsGesture()) return;
+        liftedPass = true;
+        try {
+            super.drawChild(canvas, lifted, drawingTime);
+        } finally {
+            liftedPass = false;
+        }
+    }
+
+    // 끌거나 크기를 바꾸는 타일이 패널 테두리 밖으로 나가도 보이도록 상위 뷰들의 잘라내기를 잠시 끈다.
+    private void releaseAncestorClipping() {
+        removeCallbacks(restoreAncestorClipping);
+        lifted = gesture;
+        invalidate();
+        if (getParent() instanceof View parentView) parentView.invalidate();
+        if (!clipRestorers.isEmpty()) return;
+        ViewParent parent = getParent();
+        while (parent instanceof ViewGroup group) {
+            unclip(group);
+            parent = group.getParent();
+        }
+    }
+
+    private void unclip(ViewGroup group) {
+        boolean children = group.getClipChildren();
+        boolean padding = group.getClipToPadding();
+        boolean outline = group.getClipToOutline();
+        Rect bounds = group.getClipBounds();
+        if (!children && !padding && !outline && bounds == null) return;
+        group.setClipChildren(false);
+        group.setClipToPadding(false);
+        group.setClipToOutline(false);
+        group.setClipBounds(null);
+        group.invalidate();
+        clipRestorers.add(() -> {
+            group.setClipChildren(children);
+            group.setClipToPadding(padding);
+            group.setClipToOutline(outline);
+            group.setClipBounds(bounds);
+            group.invalidate();
+        });
+    }
+
+    private void restoreAncestorClipping() {
+        if (gesture != null) return;
+        for (int i = clipRestorers.size() - 1; i >= 0; i--) {
+            try {
+                clipRestorers.get(i).run();
+            } catch (RuntimeException error) {
+                Log.w(ControlCentreModule.TAG, "Unable to restore panel clipping", error);
+            }
+        }
+        clipRestorers.clear();
+        lifted = null;
+        invalidate();
+        if (getParent() instanceof View parentView) parentView.invalidate();
     }
 
     private void updatePageAccessibility(int page) {
@@ -405,6 +480,7 @@ final class TileGrid extends ViewGroup {
         TileView view = at(event.getX(), event.getY());
         if (view == null) return false;
         gesture = view;
+        releaseAncestorClipping();
         view.cancelMotion();
         downX = event.getX();
         downY = event.getY();
@@ -791,6 +867,9 @@ final class TileGrid extends ViewGroup {
         dropCell = null;
         animateLayout = true;
         lockGesture(false);
+        // 제자리로 돌아가는 애니메이션이 끝난 뒤 원래 잘라내기를 되돌린다.
+        removeCallbacks(restoreAncestorClipping);
+        postDelayed(restoreAncestorClipping, CLIP_RESTORE_DELAY_MS);
         view.invalidate();
         invalidate();
         requestLayout();
@@ -1251,6 +1330,14 @@ final class TileGrid extends ViewGroup {
             }
             canvas.clipRect(left, 0, right, getHeight());
             super.dispatchDraw(canvas);
+            canvas.restoreToCount(save);
+            save = canvas.save();
+            // 끄는 타일만 페이지 잘라내기 바깥에서 맨 위에 다시 그린다.
+            TileGrid lifting = grid();
+            int lifted = canvas.save();
+            canvas.translate(lifting.getLeft() - lifting.getScrollX(), lifting.getTop() - lifting.getScrollY());
+            lifting.drawLiftedTile(canvas, getDrawingTime());
+            canvas.restoreToCount(lifted);
             int pages = grid().pageCount;
             if (pages > 1 && !catalogOpen && indicatorAlpha > 0 && getWidth() > 0) {
                 float step = Math.min(indicatorSpace(this) * .46f, getWidth() / (float) pages);
