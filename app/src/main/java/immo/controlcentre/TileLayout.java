@@ -189,7 +189,29 @@ final class TileLayout {
     List<Cell> afterMove(List<Cell> occupied, Cell original, Cell target) {
         int towardOriginX = Integer.signum(original.column() - target.column());
         int towardOriginY = Integer.signum(original.row() - target.row());
-        return displace(occupied, original, target, towardOriginX, towardOriginY);
+        List<Cell> pushed = displace(occupied, original, target, towardOriginX, towardOriginY);
+        return pushed != null ? pushed : reorder(occupied, original, target);
+    }
+
+    // 가까운 빈칸으로 밀어낼 수 없을 때: 겹친 타일부터 화면 순서대로 뒤쪽 빈자리로 흘려 보낸다.
+    private List<Cell> reorder(List<Cell> occupied, Cell original, Cell target) {
+        int self = occupied.indexOf(original);
+        if (self < 0 || !isWithinGrid(target)) return null;
+        List<Cell> placements = new ArrayList<>(occupied.size());
+        for (int i = 0; i < occupied.size(); i++) placements.add(null);
+        placements.set(self, target);
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < occupied.size(); i++) if (i != self) order.add(i);
+        order.sort(Comparator.comparingInt(i -> rank(occupied.get(i))));
+        for (int index : order) {
+            Cell old = occupied.get(index);
+            Cell destination = isFree(old, placements, null) ? old
+                    : firstFree(old.span(), placements, rank(old), MAX_SAVED_ROWS);
+            if (destination == null) destination = firstFree(old.span(), placements, 0, MAX_SAVED_ROWS);
+            if (destination == null) return null;
+            placements.set(index, destination);
+        }
+        return placements;
     }
 
     private List<Cell> displace(List<Cell> occupied, Cell original, Cell target,
