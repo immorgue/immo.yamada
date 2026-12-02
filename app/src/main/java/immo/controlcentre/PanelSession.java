@@ -42,8 +42,13 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         final ResizeSpring.Api resize;
         final PanelAnimation animation;
         final NativeReflow reflow;
+        final ClassLoader loader;
+        // ColorOS "타일 이름 표시" 설정(없으면 null → 항상 표시)
+        final Object tileNameFlow;
+        final Method tileNameValue;
 
         Api(ClassLoader loader) throws ReflectiveOperationException {
+            this.loader = loader;
             controller = loader.loadClass(QS + "OplusQSRootViewComponent");
             root = ControlCentreModule.field(controller.getSuperclass(), "mView");
             stub = ControlCentreModule.field(controller, "stub");
@@ -107,6 +112,27 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             resize = ResizeSpring.Api.resolve(loader);
             animation = new PanelAnimation(loader, controller, personalComponent.getType(), otherComponent.getType());
             reflow = NativeReflow.resolve(loader, personalComponent.getType());
+            Object nameFlow = null;
+            Method nameValue = null;
+            try {
+                Class<?> names = loader.loadClass(CUSTOM + "viewmodel.OplusSeparateTileNameState");
+                Object owner;
+                try {
+                    Object holder = names.getField("Companion").get(null);
+                    owner = holder.getClass().getMethod("getInstance").invoke(holder);
+                } catch (ReflectiveOperationException noCompanion) {
+                    owner = names.getField("INSTANCE").get(null);
+                }
+                Method enabled = owner.getClass().getMethod("getEnableShowTileName");
+                nameFlow = enabled.invoke(owner);
+                nameValue = enabled.getReturnType().getMethod("getValue");
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                Log.d(ControlCentreModule.TAG, "Stock tile name setting unavailable", unavailable);
+                nameFlow = null;
+                nameValue = null;
+            }
+            tileNameFlow = nameFlow;
+            tileNameValue = nameValue;
         }
     }
 
@@ -179,6 +205,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         grid = new TileGrid(context, preferences, this::remove, api.resize, api.reflow,
                 api.reflow == null ? null : api.reflow.animator(personalController),
                 this::isLockScreenShowing, this::requestUnlock);
+        grid.useStockLabels(api.loader);
         scroll = new TileGrid.Pager(context);
         scroll.setId(View.generateViewId());
         scroll.addView(grid, new FrameLayout.LayoutParams(-1, -2));
@@ -284,6 +311,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             boolean locked = isLockScreenShowing();
             scroll.setCatalogOpen(adding);
             grid.setLocked(locked);
+            grid.setTileNames(stockTileNamesEnabled());
             grid.setEditing(editing && !adding && !landscape && !locked);
             activate();
             reportGridStatus(locked ? "active on lock screen, actions require unlock" : "active");
@@ -582,6 +610,15 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             }
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.w(ControlCentreModule.TAG, "Unable to remove a tile", error);
+        }
+    }
+
+    private boolean stockTileNamesEnabled() {
+        if (api.tileNameFlow == null) return true;
+        try {
+            return !Boolean.FALSE.equals(api.tileNameValue.invoke(api.tileNameFlow));
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            return true;
         }
     }
 }
