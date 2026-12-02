@@ -27,13 +27,11 @@ internal object BugReport {
     private val hosts = listOf(
         "com.android.systemui",
         "com.oplus.systemui.plugins",
-        "com.oplus.wallpapers",
-        "com.oplus.keyguard.style.widgets",
     )
     private val logCommand = """
         set -o pipefail
-        /system/bin/logcat -b main -b system -d -v threadtime -s ControlCentreGrid:V Lockery:V LSPosedFramework:V '*:S' |
-            { grep -E ' (ControlCentreGrid|Lockery)[[:space:]]*:| LSPosedFramework[[:space:]]*:.*\[immo\.yamada,(ControlCentreGrid|Lockery),' || [ "${'$'}?" -eq 1 ]; }
+        /system/bin/logcat -b main -b system -d -v threadtime -s ControlCentreGrid:V LSPosedFramework:V '*:S' |
+            { grep -E ' ControlCentreGrid[[:space:]]*:| LSPosedFramework[[:space:]]*:.*\[immo\.yamada,ControlCentreGrid,' || [ "${'$'}?" -eq 1 ]; }
     """.trimIndent()
 
     data class Archive(val uri: Uri, val incomplete: Boolean)

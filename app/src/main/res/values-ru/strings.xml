@@ -13,18 +13,14 @@
     <string name="restart_group">Перезапуск компонентов</string>
     <string name="restart_system_ui">Перезапустить SystemUI</string>
     <string name="restart_system_ui_help">Перезагружает шторку и экран блокировки. Строка состояния может ненадолго исчезнуть.</string>
-    <string name="restart_wallpapers">Перезапустить «Обои и стиль»</string>
-    <string name="restart_wallpapers_help">Закрывает и заново открывает редактор обоев и экрана блокировки.</string>
     <string name="restart_confirm">Перезапустить</string>
     <string name="restart_in_progress">Перезапуск…</string>
     <string name="restart_system_ui_started">SystemUI перезапускается</string>
-    <string name="restart_wallpapers_unavailable">Не удалось открыть «Обои и стиль»</string>
     <string name="restart_failed">Перезапуск не удался. Проверьте, что у Yamada есть root-доступ.</string>
     <string name="customizer_about">О приложении</string>
     <string name="customizer_version">Версия приложения</string>
     <string name="control_centre">Шторка управления</string>
     <string name="control_centre_summary">Размер и расположение плиток.</string>
-    <string name="widgets_summary">Фото, текст, календарь и ярлыки приложений.</string>
     <string name="enable_grid">Изменяемые плитки</string>
     <string name="enable_grid_help">Выключите, чтобы вернуться к штатной раскладке ColorOS.</string>
     <string name="grid_edit_title">Изменить раскладку</string>
@@ -52,10 +48,4 @@
     <string name="apks_incomplete">Часть системных APK недоступна. В архив вошли файлы, которые удалось прочитать.</string>
     <string name="apks_failed">Не удалось подготовить архив с системными APK.</string>
     <string name="report_share_unavailable">Системное меню «Поделиться» недоступно.</string>
-    <plurals name="widgets_configured">
-        <item quantity="one">Настроен %d виджет</item>
-        <item quantity="few">Настроено %d виджета</item>
-        <item quantity="many">Настроено %d виджетов</item>
-        <item quantity="other">Настроено %d виджета</item>
-    </plurals>
 </resources>

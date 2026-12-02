@@ -7,7 +7,6 @@ import android.view.MotionEvent;
 import android.widget.FrameLayout;
 import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
-import immo.yamada.LockeryModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -20,7 +19,6 @@ public final class ControlCentreModule extends XposedModule {
     static final String TAG = "ControlCentreGrid";
     private static final String HOST = "com.android.systemui";
     private final WeakHashMap<FrameLayout, PanelSession> sessions = new WeakHashMap<>();
-    private final LockeryModule widgets = new LockeryModule();
     private String process;
     private ClassLoader panelLoader;
     private volatile boolean retiring;
@@ -31,7 +29,6 @@ public final class ControlCentreModule extends XposedModule {
 
     @Override public void onPackageReady(PackageReadyParam param) {
         if (!param.getPackageName().equals(process)) return;
-        widgets.install(this, process);
         if (HOST.equals(process)) installPanel(param.getClassLoader());
     }
 
@@ -40,9 +37,8 @@ public final class ControlCentreModule extends XposedModule {
             onMain(() -> {
                 List<Object> controllers = new ArrayList<>();
                 for (PanelSession session : sessions.values()) controllers.add(session.controller());
-                param.setSavedInstanceState(new Object[]{panelLoader, controllers, widgets.snapshot()});
+                param.setSavedInstanceState(new Object[]{panelLoader, controllers});
                 retiring = true;
-                widgets.close();
                 for (PanelSession session : sessions.values()) session.close();
                 sessions.clear();
                 return null;
@@ -60,8 +56,6 @@ public final class ControlCentreModule extends XposedModule {
             onMain(() -> {
                 Object[] state = (Object[]) param.getSavedInstanceState();
                 for (HookHandle handle : param.getOldHookHandles()) handle.unhook();
-                widgets.install(this, process);
-                widgets.restore(this, process, (List<?>) state[2]);
                 if (state[0] instanceof ClassLoader loader) {
                     PanelSession.Api api = installPanel(loader);
                     if (api == null) throw new IllegalStateException(panelInstallError);

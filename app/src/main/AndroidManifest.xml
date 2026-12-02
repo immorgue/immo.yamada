@@ -2,8 +2,6 @@
     <queries>
         <package android:name="com.android.systemui" />
         <package android:name="com.oplus.systemui.plugins" />
-        <package android:name="com.oplus.wallpapers" />
-        <package android:name="com.oplus.keyguard.style.widgets" />
         <package android:name="immo.controlcentre" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -34,6 +32,5 @@
             </intent-filter>
         </activity-alias>
         <activity android:name="immo.customizer.CustomizerDetailActivity" android:exported="false" />
-        <activity android:name="immo.yamada.WidgetActivity" android:exported="false" />
     </application>
 </manifest>

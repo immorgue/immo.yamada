@@ -24,15 +24,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import immo.controlcentre.PanelSettings
 import immo.yamada.LockeryApplication
 import immo.yamada.R
-import immo.yamada.WidgetActivity
-import immo.yamada.WidgetSettings
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.Slider
@@ -56,12 +53,7 @@ open class CustomizerActivity : ComponentActivity() {
         SYSTEM_UI(
             R.string.restart_system_ui,
             R.string.restart_system_ui_help,
-            "pid=\$(/system/bin/pidof -s ${WidgetSettings.SYSTEM_UI}) && kill -TERM \"\$pid\"",
-        ),
-        WALLPAPERS(
-            R.string.restart_wallpapers,
-            R.string.restart_wallpapers_help,
-            "/system/bin/am force-stop --user current ${WidgetSettings.EDITOR}",
+            "pid=\$(/system/bin/pidof -s com.android.systemui) && kill -TERM \"\$pid\"",
         ),
     }
     private val page by lazy {
@@ -71,7 +63,6 @@ open class CustomizerActivity : ComponentActivity() {
     }
 
     private var gridEnabled by mutableStateOf(false)
-    private var widgetCount by mutableIntStateOf(0)
     private var exporting by mutableStateOf<Export?>(null)
     private var restarting by mutableStateOf<Restart?>(null)
     private var standaloneGrid by mutableStateOf(false)
@@ -92,12 +83,6 @@ open class CustomizerActivity : ComponentActivity() {
                 CustomizerScreen(colors)
             }
         }
-        if (page == Page.HOME && savedInstanceState == null) openWidgetLink(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        openWidgetLink(intent)
     }
 
     override fun onResume() {
@@ -107,15 +92,8 @@ open class CustomizerActivity : ComponentActivity() {
 
     private fun refreshModules() {
         gridEnabled = PanelSettings.configured(this)
-        widgetCount = WidgetSettings.instances(this).count { it.active }
         standaloneGrid = PanelSettings.standaloneInstalled(this)
     }
-
-    private fun openWidgetLink(intent: Intent?) {
-        if (intent?.action == "immo.yamada.action.EDIT_WIDGETS") openWidgetEditor()
-    }
-
-    private fun openWidgetEditor() = startActivity(Intent(this, WidgetActivity::class.java))
 
     private fun openPage(page: Page) = startActivity(
         Intent(this, CustomizerDetailActivity::class.java).putExtra("page", page.name),
@@ -126,7 +104,6 @@ open class CustomizerActivity : ComponentActivity() {
         exporting = kind
         val diagnostics = mapOf(
             "Control centre grid enabled" to gridEnabled.toString(),
-            "Lock screen widgets configured" to widgetCount.toString(),
             "LSPosed preferences service connected" to moduleConnection.value.toString(),
         )
         lifecycleScope.launch {
@@ -161,27 +138,14 @@ open class CustomizerActivity : ComponentActivity() {
 
     private fun restart(target: Restart) {
         if (restarting != null || exporting != null) return
-        val wallpapers = if (target == Restart.WALLPAPERS) {
-            Intent(Intent.ACTION_SET_WALLPAPER).setPackage(WidgetSettings.EDITOR)
-        } else null
-        if (wallpapers != null && wallpapers.resolveActivity(packageManager) == null) {
-            toast(R.string.restart_wallpapers_unavailable)
-            return
-        }
         restarting = target
         lifecycleScope.launch {
             try {
                 if (!withContext(Dispatchers.IO) { runRootCommand(target.command, 60) }) {
                     toast(R.string.restart_failed)
-                } else if (wallpapers != null) {
-                    startActivity(wallpapers)
                 } else {
                     toast(R.string.restart_system_ui_started)
                 }
-            } catch (_: ActivityNotFoundException) {
-                toast(R.string.restart_wallpapers_unavailable)
-            } catch (_: SecurityException) {
-                toast(R.string.restart_wallpapers_unavailable)
             } finally {
                 restarting = null
             }
@@ -373,13 +337,6 @@ open class CustomizerActivity : ComponentActivity() {
             SettingsRow(
                 colors, stringResource(R.string.control_centre), stringResource(R.string.control_centre_summary),
                 icon = SettingsIcon.GRID, onClick = { openPage(Page.GRID) },
-            )
-            SettingsDivider(colors)
-            SettingsRow(
-                colors, stringResource(R.string.lock_screen_widgets),
-                if (widgetCount > 0) pluralStringResource(R.plurals.widgets_configured, widgetCount, widgetCount)
-                else stringResource(R.string.widgets_summary),
-                icon = SettingsIcon.WIDGETS, onClick = ::openWidgetEditor,
             )
         }
         if (!connected) SettingsNote(colors, stringResource(R.string.lsposed_help))

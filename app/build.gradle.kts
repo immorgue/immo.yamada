@@ -13,6 +13,26 @@ android {
         versionCode = 59
         versionName = "1.0.39"
     }
+    signingConfigs {
+        // GitHub Secrets(KEYSTORE_BASE64 등)가 있으면 그 키로, 없으면 디버그 키로 릴리스를 서명한다.
+        val storePath = System.getenv("RELEASE_STORE_FILE")
+        if (!storePath.isNullOrEmpty()) {
+            create("release") {
+                storeFile = file(storePath)
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            // Xposed 진입 클래스가 지워지지 않도록 난독화·축소는 끈다.
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

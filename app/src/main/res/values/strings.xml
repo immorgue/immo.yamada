@@ -15,18 +15,14 @@
     <string name="restart_group">Restart components</string>
     <string name="restart_system_ui">Restart System UI</string>
     <string name="restart_system_ui_help">Reloads the control centre and lock screen. The status bar may briefly disappear.</string>
-    <string name="restart_wallpapers">Restart Wallpapers &amp; style</string>
-    <string name="restart_wallpapers_help">Closes and reopens the wallpaper and lock screen editor.</string>
     <string name="restart_confirm">Restart</string>
     <string name="restart_in_progress">Restarting…</string>
     <string name="restart_system_ui_started">System UI is restarting</string>
-    <string name="restart_wallpapers_unavailable">The Wallpapers &amp; style editor could not be opened</string>
     <string name="restart_failed">Restart failed. Check that Yamada has root access.</string>
     <string name="customizer_about">About</string>
     <string name="customizer_version">App version</string>
     <string name="control_centre">Control centre</string>
     <string name="control_centre_summary">Move and resize tiles.</string>
-    <string name="widgets_summary">Photos, text, calendar and shortcuts.</string>
     <string name="enable_grid">Resizable tiles</string>
     <string name="enable_grid_help">Turn off to use the original ColorOS layout.</string>
     <string name="grid_edit_title">Edit the layout</string>
@@ -54,8 +50,4 @@
     <string name="apks_incomplete">Some system APKs are unavailable. The archive contains the files that could be read.</string>
     <string name="apks_failed">Couldn’t prepare the system APK archive.</string>
     <string name="report_share_unavailable">The system share menu is unavailable.</string>
-    <plurals name="widgets_configured">
-        <item quantity="one">%d widget configured</item>
-        <item quantity="other">%d widgets configured</item>
-    </plurals>
 </resources>

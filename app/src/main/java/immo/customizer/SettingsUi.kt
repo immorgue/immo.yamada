@@ -111,7 +111,6 @@ internal class SettingsColors(private val dark: Boolean) {
 
 internal enum class SettingsIcon(val drawable: Int) {
     GRID(R.drawable.ic_module_controls),
-    WIDGETS(R.drawable.ic_module_widgets),
 }
 
 @Composable
