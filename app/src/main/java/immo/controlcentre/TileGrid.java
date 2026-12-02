@@ -1226,9 +1226,15 @@ final class TileGrid extends ViewGroup {
             manuallyPlaced = preferences.manuallyPlaced(source.id());
             setClipChildren(false);
             setClipToPadding(false);
-            verticalContent = new FrameLayout(getContext());
+            // 투명도 애니메이션 중에 별도 레이어로 그리면 칸 밖(아래 여백)에 그린 1×1 타일 이름이
+            // 레이어 경계에서 잘려 열릴 때 늦게 나타나고 닫힐 때 먼저 사라진다. 레이어 없이 그리게 한다.
+            verticalContent = new FrameLayout(getContext()) {
+                @Override public boolean hasOverlappingRendering() { return false; }
+            };
             verticalContent.setClipChildren(false);
-            pageContent = new FrameLayout(getContext());
+            pageContent = new FrameLayout(getContext()) {
+                @Override public boolean hasOverlappingRendering() { return false; }
+            };
             pageContent.setClipChildren(false);
             pageContent.addView(verticalContent, new FrameLayout.LayoutParams(-1, -1));
             addView(pageContent, new FrameLayout.LayoutParams(-1, -1));
@@ -1276,6 +1282,10 @@ final class TileGrid extends ViewGroup {
                 return true;
             });
             updateAccessibility();
+        }
+
+        @Override public boolean hasOverlappingRendering() {
+            return false;
         }
 
         void syncRenderer(TileLayout.Span next) {
