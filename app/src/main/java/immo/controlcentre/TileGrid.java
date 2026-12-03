@@ -238,8 +238,12 @@ final class TileGrid extends ViewGroup {
     void setEditing(boolean enabled) {
         if (editing == enabled) return;
         cancelGesture();
-        closeFolder();
         editing = enabled;
+        if (openFolder != null) {
+            // 펼친 상태에서 편집으로 바뀌면 닫지 않고 그대로 편집(− 표시, 끌어서 빼기)으로 전환한다.
+            openFolder.requestLayout();
+            openFolder.invalidate();
+        }
         List<TileView> everything = new ArrayList<>(tiles.values());
         everything.addAll(folderViews.values());
         for (TileView view : everything) {
@@ -1043,6 +1047,9 @@ final class TileGrid extends ViewGroup {
         member.applyCompactInset();
         member.updateTileName();
         member.updateAccessibility();
+        // 다음 레이아웃까지 1×1 크기로 겹쳐 보이지 않게 바로 폴더 안 자리로 옮긴다.
+        layoutFolderMembers(folder);
+        folder.requestLayout();
     }
 
     /** 폴더에서 꺼내 그리드로 돌려놓는다. */
@@ -1586,14 +1593,20 @@ final class TileGrid extends ViewGroup {
             super.dispatchDraw(canvas);
             // 편집 중에는 각 타일 왼쪽 위에 빼기(−) 표시
             if (!editing || progress < .9f) return;
+            // 일반 편집 화면과 같은 모양의 빼기 버튼(연한 원 + 짙은 가로줄)
             for (TileView member : members) {
+                if (member == dragging) continue;
                 float x = member.getLeft() + member.getTranslationX();
                 float y = member.getTop() + member.getTranslationY();
                 fill.setStyle(Paint.Style.FILL);
-                fill.setColor(0xe6e5484d);
-                canvas.drawCircle(x + dp(8), y + dp(8), dp(10), fill);
-                fill.setColor(0xffffffff);
-                canvas.drawRect(x + dp(3), y + dp(7), x + dp(13), y + dp(9), fill);
+                fill.setColor(0xffe6edf9);
+                canvas.drawCircle(x + dp(10), y + dp(10), dp(9), fill);
+                fill.setStyle(Paint.Style.STROKE);
+                fill.setColor(0xff304258);
+                fill.setStrokeWidth(dp(2));
+                fill.setStrokeCap(Paint.Cap.ROUND);
+                canvas.drawLine(x + dp(6), y + dp(10), x + dp(14), y + dp(10), fill);
+                fill.setStrokeCap(Paint.Cap.BUTT);
             }
         }
 
@@ -1618,7 +1631,7 @@ final class TileGrid extends ViewGroup {
             for (TileView member : members) {
                 float left = member.getLeft() + member.getTranslationX();
                 float top = member.getTop() + member.getTranslationY();
-                if (Math.hypot(x - (left + dp(8)), y - (top + dp(8))) <= dp(18)) return member;
+                if (Math.hypot(x - (left + dp(10)), y - (top + dp(10))) <= dp(16)) return member;
             }
             return null;
         }
