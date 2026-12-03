@@ -142,6 +142,7 @@ final class TileGrid extends ViewGroup {
     }
 
     void submit(List<TileSource> sources) {
+        closeFolder();
         Map<String, TileSource> incoming = new LinkedHashMap<>();
         for (TileSource source : sources) incoming.put(source.id(), source);
         if (!new ArrayList<>(tiles.keySet()).equals(new ArrayList<>(incoming.keySet()))) {
@@ -151,10 +152,13 @@ final class TileGrid extends ViewGroup {
             TileView old = tiles.get(id);
             if (incoming.get(id) != old.source) {
                 if (old == gesture) cancelGesture();
+                if (openFolder != null && openFolder.members.contains(old)) closeFolder();
                 old.stop();
                 old.cancelMotion();
                 old.releaseNativeView();
-                removeView(old);
+                if (old.getParent() instanceof ViewGroup parent) parent.removeView(old);
+                for (List<TileView> members : folderMembers.values()) members.remove(old);
+                old.owner = null;
                 tiles.remove(id);
             }
         }
@@ -174,6 +178,8 @@ final class TileGrid extends ViewGroup {
             TileView view = tiles.get(source.id());
             if (!views.contains(view)) views.add(view);
         }
+        // 폴더에 들어 있는 타일은 views에서 빼고 폴더 타일로 대신한다.
+        restoreFolders();
         views.sort(java.util.Comparator.comparing(view -> view.cell == null));
         List<TileLayout.Span> sizes = new ArrayList<>(views.size());
         List<TileLayout.Position> positions = new ArrayList<>(views.size());
@@ -185,6 +191,7 @@ final class TileGrid extends ViewGroup {
         for (int i = 0; i < views.size(); i++) views.get(i).cell = restored.get(i);
         if (views.isEmpty()) occupied.clear();
         else saveLayout();
+        saveFolders();
         requestLayout();
     }
 
@@ -216,21 +223,31 @@ final class TileGrid extends ViewGroup {
     void setListening(boolean enabled) {
         if (listening == enabled) return;
         listening = enabled;
-        if (!enabled) cancelGesture();
+        if (!enabled) {
+            cancelGesture();
+            closeFolder();
+        }
         for (TileView view : tiles.values()) {
             if (enabled) view.start(); else view.stop();
+        }
+        for (TileView folder : folderViews.values()) {
+            if (enabled) folder.start(); else folder.stop();
         }
     }
 
     void setEditing(boolean enabled) {
         if (editing == enabled) return;
         cancelGesture();
+        closeFolder();
         editing = enabled;
-        for (TileView view : tiles.values()) {
+        List<TileView> everything = new ArrayList<>(tiles.values());
+        everything.addAll(folderViews.values());
+        for (TileView view : everything) {
+            boolean inFolder = view.owner != null;
             if (!enabled) view.cancelMotion();
             view.updateAccessibility();
-            view.grip.setVisibility(enabled ? VISIBLE : INVISIBLE);
-            view.removeHandle.setVisibility(enabled && view.source.removable() ? VISIBLE : GONE);
+            view.grip.setVisibility(enabled && !inFolder && !isFolder(view) ? VISIBLE : INVISIBLE);
+            view.removeHandle.setVisibility(enabled && !inFolder && view.source.removable() ? VISIBLE : GONE);
             view.material.invalidate();
             view.caption.invalidate();
             view.invalidate();
@@ -256,7 +273,10 @@ final class TileGrid extends ViewGroup {
         lifted = null;
         restoreAncestorClipping();
         setListening(false);
-        for (TileView view : views) {
+        closeFolder();
+        List<TileView> everything = new ArrayList<>(tiles.values());
+        everything.addAll(folderViews.values());
+        for (TileView view : everything) {
             view.cancelMotion();
             view.pageContent.animate().cancel();
             view.releaseNativeView();
@@ -301,6 +321,23 @@ final class TileGrid extends ViewGroup {
             if (cell.span().rows() == 2) joinedRows[cell.row()] = true;
         }
         contentRows = rows;
+        // 폴더 안 타일은 1×1로 렌더링하고 크기는 폴더가 정한다.
+        for (List<TileView> members : folderMembers.values()) {
+            for (TileView member : members) {
+                member.syncRenderer(TileLayout.Span.SMALL);
+                member.applyCompactInset();
+                ViewGroup.LayoutParams params = member.getLayoutParams();
+                if (params != null && (params.width != unit || params.height != unit)) {
+                    params.width = unit;
+                    params.height = unit;
+                    member.setLayoutParams(params);
+                }
+            }
+        }
+        if (openFolder != null) {
+            openFolder.measure(MeasureSpec.makeMeasureSpec(Math.max(1, width), MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(Math.max(1, height), MeasureSpec.EXACTLY));
+        }
         int savedRows = Math.max(rows, TileLayout.bottomRow(occupied));
         int visibleRows = editing ? Math.min(TileLayout.MAX_SAVED_ROWS, savedRows + 1) : savedRows;
         pageCount = Math.max(1, (visibleRows + layout.rowsPerPage - 1) / layout.rowsPerPage);
@@ -312,6 +349,11 @@ final class TileGrid extends ViewGroup {
             if (view != gesture) view.place(view.destination, animateLayout);
         }
         animateLayout = false;
+        if (openFolder != null) {
+            int page = getParent() instanceof Pager pager ? pager.currentPage() : 0;
+            int x = pageOffset(page);
+            openFolder.layout(x, 0, x + openFolder.getMeasuredWidth(), openFolder.getMeasuredHeight());
+        }
     }
 
     private void saveLayout() {
@@ -369,7 +411,8 @@ final class TileGrid extends ViewGroup {
     @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
         // 끄는(크기 조절하는) 타일은 Pager가 잘라내기 바깥에서 맨 위에 따로 그린다.
         if (child == lifted && !liftedPass && liftsGesture()) return false;
-        return (nativeSwipePage < 0 || layout.page(((TileView) child).cell) == nativeSwipePage)
+        if (!(child instanceof TileView tile) || tile.cell == null) return super.drawChild(canvas, child, drawingTime);
+        return (nativeSwipePage < 0 || layout.page(tile.cell) == nativeSwipePage)
                 && super.drawChild(canvas, child, drawingTime);
     }
 
@@ -474,6 +517,7 @@ final class TileGrid extends ViewGroup {
     }
 
     @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (openFolder != null) return false;
         if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return gesture != null;
         if (gesture != null) cancelGesture();
         if (!editing || isDeviceLocked.getAsBoolean()) return false;
@@ -491,7 +535,7 @@ final class TileGrid extends ViewGroup {
         pointer = event.getPointerId(0);
         float x = downX - view.getLeft();
         float y = downY - view.getTop();
-        resizing = view.grip.hit(x, y);
+        resizing = !isFolder(view) && view.grip.hit(x, y);
         removing = view.source.removable() && Math.hypot(x - dp(10), y - dp(10)) <= dp(15);
         resizeStart.set(view.getLeft(), view.getTop(), view.getRight(), view.getBottom());
         dragStart.set(resizeStart);
@@ -585,6 +629,10 @@ final class TileGrid extends ViewGroup {
                 remove.accept(view.source.id());
             } else if (moving) {
                 commitDrop(view, dx, dy);
+            } else if (!dragged && isFolder(view)) {
+                cancelGesture();
+                openFolder(view);
+                return true;
             }
             cancelGesture();
         }
@@ -708,6 +756,16 @@ final class TileGrid extends ViewGroup {
         placeDraggedTile(view, target);
         removeCallbacks(settleDragMagnet);
         if (target != null && dragSpeed > .002f) postOnAnimation(settleDragMagnet);
+        // 다른 1×1 타일 가운데나 폴더 위에 있으면 밀어내지 않고, 잠깐 뒤 폴더로 묶을 준비를 한다.
+        updateMergeTarget(view);
+        if (mergeTarget != null) {
+            removeCallbacks(previewOccupiedDrop);
+            setPreview(null);
+            hoverCell = null;
+            dropCell = null;
+            invalidate();
+            return;
+        }
         // 칸 경계에서 손가락이 조금 흔들려도 미리보기가 왔다 갔다 하지 않도록 지금 칸을 유지한다.
         if (hoverCell != null && !Objects.equals(target, hoverCell)
                 && nearDrop(hoverCell, dragDx, dragDy, PREVIEW_RELEASE_RADIUS)) {
@@ -799,6 +857,13 @@ final class TileGrid extends ViewGroup {
     }
 
     private void commitDrop(TileView view, float dx, float dy) {
+        if (mergeTarget != null) {
+            TileView target = mergeTarget;
+            boolean ready = mergeReady;
+            clearMergeTarget();
+            if (ready) mergeInto(target, view);
+            return;
+        }
         TileLayout.Cell target = hoverCell != null ? hoverCell : findDrop(view, dx, dy);
         if (target == null || target.equals(view.cell)) return;
         if (layout.isFree(target, occupied, view.cell)) {
@@ -848,6 +913,7 @@ final class TileGrid extends ViewGroup {
         dragPageDirection = 0;
         removeCallbacks(previewOccupiedDrop);
         removeCallbacks(settleDragMagnet);
+        clearMergeTarget();
         if (settling) changeSize(view, snap);
         if (spring != null) {
             spring.close();
@@ -903,6 +969,569 @@ final class TileGrid extends ViewGroup {
         for (int i = 1; i < sizes.size(); i++) {
             TileLayout.Span next = sizes.get((sizes.indexOf(view.cell.span()) + i) % sizes.size());
             if (next.equals(view.source.allowedSize(next)) && changeSize(view, next)) return;
+        }
+    }
+
+    // ---- 폴더 (홈 화면 폴더처럼 1×1 타일을 2×2 칸에 묶는다) ------------------------------------
+
+    private static final long MERGE_DWELL_MS = 380;
+    private static final int FOLDER_BIG = 4;
+    private static final int FOLDER_VISIBLE = 7;
+    private final Map<String, TileView> folderViews = new LinkedHashMap<>();
+    private final Map<TileView, List<TileView>> folderMembers = new java.util.HashMap<>();
+    private final Runnable armMerge = this::armMerge;
+    private TileView mergeTarget;
+    private boolean mergeReady;
+    private FolderPanel openFolder;
+
+    private final class FolderSource implements TileSource {
+        private final String id;
+
+        FolderSource(String id) {
+            this.id = id;
+        }
+
+        @Override public String id() { return id; }
+        @Override public TileLayout.Span defaultSize() { return TileLayout.Span.LARGE; }
+        @Override public TileLayout.Span allowedSize(TileLayout.Span proposed) { return TileLayout.Span.LARGE; }
+        @Override public List<TileLayout.Span> resizeSizes() { return List.of(TileLayout.Span.LARGE); }
+        @Override public boolean removable() { return false; }
+        @Override public void stop() {}
+
+        @Override public void start(Consumer<TileSource.State> observer) {
+            observer.accept(new TileSource.State(localized("Folder", "Папка", "폴더"), "", null, null, 0, 1, false, false));
+        }
+
+        @Override public void click(View view) {
+            TileView folder = folderViews.get(id);
+            if (folder != null) openFolder(folder);
+        }
+    }
+
+    private boolean isFolder(TileView view) {
+        return view != null && view.source instanceof FolderSource;
+    }
+
+    private TileView createFolderView(String id) {
+        TileView folder = new TileView(new FolderSource(id));
+        folderViews.put(id, folder);
+        folderMembers.put(folder, new ArrayList<>());
+        addView(folder);
+        folder.grip.setVisibility(INVISIBLE);
+        if (listening) folder.start();
+        return folder;
+    }
+
+    private String newFolderId() {
+        int next = 1;
+        while (folderViews.containsKey("folder:" + next)) next++;
+        return "folder:" + next;
+    }
+
+    /** 타일을 폴더 안으로 옮긴다(그리드 배치 목록에서는 빠진다). */
+    private void attachMember(TileView folder, TileView member) {
+        member.cancelMotion();
+        member.pageContent.animate().cancel();
+        if (member.getParent() instanceof ViewGroup parent) parent.removeView(member);
+        member.owner = folder;
+        resetMemberTransforms(member);
+        member.grip.setVisibility(INVISIBLE);
+        member.removeHandle.setVisibility(GONE);
+        int index = folder.verticalContent.indexOfChild(folder.caption);
+        folder.verticalContent.addView(member, Math.max(0, index),
+                new FrameLayout.LayoutParams(Math.max(1, unit), Math.max(1, unit)));
+        member.applyCompactInset();
+        member.updateTileName();
+        member.updateAccessibility();
+    }
+
+    /** 폴더에서 꺼내 그리드로 돌려놓는다. */
+    private void detachMember(TileView member) {
+        if (member.getParent() instanceof ViewGroup parent) parent.removeView(member);
+        member.owner = null;
+        resetMemberTransforms(member);
+        member.setVisibility(VISIBLE);
+        member.grip.setVisibility(editing ? VISIBLE : INVISIBLE);
+        member.removeHandle.setVisibility(editing && member.source.removable() ? VISIBLE : GONE);
+        addView(member);
+        member.applyCompactInset();
+        member.updateTileName();
+        member.updateAccessibility();
+    }
+
+    private void resetMemberTransforms(TileView member) {
+        member.setTranslationX(0);
+        member.setTranslationY(0);
+        member.setTranslationZ(0);
+        member.setScaleX(1);
+        member.setScaleY(1);
+        member.pageContent.setScaleX(1);
+        member.pageContent.setScaleY(1);
+        member.pageContent.setTranslationX(0);
+        member.verticalContent.setScaleX(1);
+        member.verticalContent.setScaleY(1);
+        member.verticalContent.setTranslationY(0);
+        member.verticalContent.setTransitionAlpha(1);
+    }
+
+    /**
+     * 폴더 안 배치: 4개 이하면 큰 원 4개, 5개 이상이면 큰 원 3개 + 오른쪽 아래 칸에 작은 원 4개.
+     * 타일은 1×1 크기로 둔 채 크기·위치만 바꿔 순정 타일 뷰를 그대로 쓴다.
+     */
+    private void layoutFolderMembers(TileView folder) {
+        List<TileView> members = folderMembers.get(folder);
+        if (members == null || unit <= 0) return;
+        float w = folder.getWidth();
+        if (w <= 0) return;
+        float pad = w * .07f;
+        float inner = w * .05f;
+        float big = (w - 2 * pad - inner) / 2f;
+        boolean overflow = members.size() > FOLDER_BIG;
+        float miniGap = big * .1f;
+        float mini = (big - miniGap) / 2f;
+        for (int i = 0; i < members.size(); i++) {
+            TileView member = members.get(i);
+            if (member.getParent() != folder.verticalContent) continue;
+            float x, y, size;
+            if (!overflow || i < FOLDER_BIG - 1) {
+                x = pad + (i % 2) * (big + inner);
+                y = pad + (i / 2) * (big + inner);
+                size = big;
+            } else if (i < FOLDER_VISIBLE) {
+                int k = i - (FOLDER_BIG - 1);
+                x = pad + big + inner + (k % 2) * (mini + miniGap);
+                y = pad + big + inner + (k / 2) * (mini + miniGap);
+                size = mini;
+            } else {
+                member.setVisibility(INVISIBLE);
+                continue;
+            }
+            member.setVisibility(VISIBLE);
+            member.setPivotX(0);
+            member.setPivotY(0);
+            member.setScaleX(size / unit);
+            member.setScaleY(size / unit);
+            member.setTranslationX(x - member.getLeft());
+            member.setTranslationY(y - member.getTop());
+        }
+    }
+
+    /** 작은 원 4개가 있는 오른쪽 아래 칸(누르면 폴더가 펼쳐짐). */
+    private boolean inFolderOverflow(TileView folder, float x, float y) {
+        List<TileView> members = folderMembers.get(folder);
+        return members != null && members.size() > FOLDER_BIG
+                && x >= folder.getWidth() / 2f && y >= folder.getHeight() / 2f;
+    }
+
+    private Map<String, List<String>> folderIds() {
+        Map<String, List<String>> saved = new LinkedHashMap<>();
+        for (Map.Entry<String, TileView> entry : folderViews.entrySet()) {
+            List<String> ids = new ArrayList<>();
+            for (TileView member : folderMembers.getOrDefault(entry.getValue(), List.of())) ids.add(member.source.id());
+            if (ids.size() >= 2) saved.put(entry.getKey(), ids);
+        }
+        return saved;
+    }
+
+    private void saveFolders() {
+        preferences.saveFolders(folderIds());
+    }
+
+    /** 저장된 폴더를 지금 있는 타일로 다시 만든다. submit()에서 views를 만든 뒤 호출. */
+    private void restoreFolders() {
+        Map<String, List<String>> saved = preferences.folders();
+        Set<TileView> claimed = new HashSet<>();
+        Map<TileView, List<TileView>> wanted = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : saved.entrySet()) {
+            List<TileView> members = new ArrayList<>();
+            for (String id : entry.getValue()) {
+                TileView member = tiles.get(id);
+                if (member != null && !claimed.contains(member)) members.add(member);
+            }
+            if (members.size() < 2) continue;
+            claimed.addAll(members);
+            TileView folder = folderViews.get(entry.getKey());
+            if (folder == null) folder = createFolderView(entry.getKey());
+            wanted.put(folder, members);
+        }
+        // 없어진 폴더는 풀어서 남은 타일을 그리드로 돌린다.
+        for (TileView folder : List.copyOf(folderViews.values())) {
+            if (wanted.containsKey(folder)) continue;
+            for (TileView member : folderMembers.getOrDefault(folder, List.of())) {
+                if (member.owner == folder && tiles.containsValue(member)) detachMember(member);
+            }
+            removeFolderView(folder);
+        }
+        for (Map.Entry<TileView, List<TileView>> entry : wanted.entrySet()) {
+            TileView folder = entry.getKey();
+            List<TileView> members = folderMembers.get(folder);
+            for (TileView old : List.copyOf(members)) {
+                if (!entry.getValue().contains(old) && old.owner == folder && tiles.containsValue(old)) detachMember(old);
+            }
+            members.clear();
+            members.addAll(entry.getValue());
+            int index = -1;
+            for (TileView member : members) {
+                int at = views.indexOf(member);
+                if (at >= 0 && (index < 0 || at < index)) index = at;
+                views.remove(member);
+                if (member.owner != folder || member.getParent() != folder.verticalContent) attachMember(folder, member);
+            }
+            if (!views.contains(folder)) views.add(Math.max(0, Math.min(index < 0 ? views.size() : index, views.size())), folder);
+        }
+    }
+
+    private void removeFolderView(TileView folder) {
+        if (openFolder != null && openFolder.folder == folder) closeFolder();
+        folder.stop();
+        folder.cancelMotion();
+        views.remove(folder);
+        folderMembers.remove(folder);
+        folderViews.values().remove(folder);
+        if (folder.getParent() instanceof ViewGroup parent) parent.removeView(folder);
+    }
+
+    // ---- 끌어서 폴더 만들기·넣기 ----
+
+    /** 끄는 1×1 타일이 다른 1×1 타일 가운데나 폴더 위에 있으면 그 대상을 돌려준다. */
+    private TileView mergeCandidate(TileView dragged) {
+        if (!(dragged.source instanceof NativeTile) || !TileLayout.Span.SMALL.equals(dragged.cell.span())) return null;
+        float cx = dragStart.centerX() + dragDx;
+        float cy = dragStart.centerY() + dragDy;
+        for (TileView view : views) {
+            if (view == dragged) continue;
+            RectF frame = view.destination;
+            if (isFolder(view)) {
+                if (frame.contains(cx, cy)) return view;
+            } else if (view.source instanceof NativeTile && TileLayout.Span.SMALL.equals(view.cell.span())
+                    && Math.hypot(cx - frame.centerX(), cy - frame.centerY()) < pitch() * .32f) {
+                return view;
+            }
+        }
+        return null;
+    }
+
+    private void updateMergeTarget(TileView dragged) {
+        TileView candidate = mergeCandidate(dragged);
+        if (candidate == mergeTarget) return;
+        removeCallbacks(armMerge);
+        if (mergeTarget != null && mergeReady) mergeTarget.animateDragScale(1f);
+        mergeTarget = candidate;
+        mergeReady = false;
+        if (candidate != null) postDelayed(armMerge, MERGE_DWELL_MS);
+    }
+
+    private void armMerge() {
+        if (!moving || gesture == null || mergeTarget == null) return;
+        mergeReady = true;
+        mergeTarget.animateDragScale(isFolder(mergeTarget) ? 1.05f : 1.14f);
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+    }
+
+    private void clearMergeTarget() {
+        removeCallbacks(armMerge);
+        if (mergeTarget != null && mergeReady) mergeTarget.animateDragScale(1f);
+        mergeTarget = null;
+        mergeReady = false;
+    }
+
+    /** 끈 타일을 대상 타일과 묶어 새 폴더를 만들거나, 대상 폴더에 넣는다. */
+    private boolean mergeInto(TileView target, TileView dragged) {
+        if (isFolder(target)) {
+            List<TileView> members = folderMembers.get(target);
+            if (members == null) return false;
+            views.remove(dragged);
+            members.add(dragged);
+            attachMember(target, dragged);
+            saveLayout();
+            saveFolders();
+            animateLayout = true;
+            requestLayout();
+            return true;
+        }
+        int index = views.indexOf(target);
+        if (index < 0) return false;
+        TileView folder = createFolderView(newFolderId());
+        folder.cell = target.cell;
+        folder.manuallyPlaced = true;
+        views.set(index, folder);
+        views.remove(dragged);
+        folderMembers.get(folder).addAll(List.of(target, dragged));
+        attachMember(folder, target);
+        attachMember(folder, dragged);
+        saveLayout();
+        List<TileLayout.Cell> grown = layout.afterResize(occupied, folder.cell, TileLayout.Span.LARGE, manuallyPlaced);
+        if (grown == null || !layout.isWithinGrid(grown.get(views.indexOf(folder)))) {
+            grown = null;
+            TileLayout.Cell free = firstFreeCell(TileLayout.Span.LARGE, folder.cell);
+            if (free != null) {
+                grown = new ArrayList<>(occupied);
+                grown.set(views.indexOf(folder), free);
+            }
+        }
+        if (grown == null) {
+            // 2×2 자리가 없으면 폴더를 만들지 않고 되돌린다.
+            Log.w(ControlCentreModule.TAG, "No room for a folder");
+            for (TileView member : List.of(target, dragged)) detachMember(member);
+            views.set(views.indexOf(folder), target);
+            dragged.cell = firstFreeCell(TileLayout.Span.SMALL, null);
+            if (dragged.cell == null) dragged.cell = target.cell;
+            views.add(dragged);
+            removeFolderView(folder);
+            saveLayout();
+            requestLayout();
+            return false;
+        }
+        for (int i = 0; i < views.size(); i++) views.get(i).cell = grown.get(i);
+        saveLayout();
+        saveFolders();
+        animateLayout = true;
+        requestLayout();
+        return true;
+    }
+
+    private TileLayout.Cell firstFreeCell(TileLayout.Span span, TileLayout.Cell except) {
+        for (int row = 0; row < TileLayout.MAX_SAVED_ROWS; row++) {
+            for (int column = 0; column + span.columns() <= layout.columns; column++) {
+                TileLayout.Cell candidate = new TileLayout.Cell(new TileLayout.Position(column, row), span);
+                if (layout.isWithinGrid(candidate) && layout.isFree(candidate, occupied, except)) return candidate;
+            }
+        }
+        return null;
+    }
+
+    // ---- 폴더 펼치기 ----
+
+    private void openFolder(TileView folder) {
+        if (openFolder != null) closeFolder();
+        List<TileView> members = folderMembers.get(folder);
+        if (members == null || members.isEmpty()) return;
+        cancelGesture();
+        openFolder = new FolderPanel(folder, members);
+        addView(openFolder);
+        openFolder.setTranslationZ(dp(24));
+        lockGesture(true);
+        requestLayout();
+        invalidate();
+    }
+
+    void closeFolder() {
+        FolderPanel panel = openFolder;
+        if (panel == null) return;
+        openFolder = null;
+        for (TileView member : List.copyOf(panel.members)) {
+            if (member.owner == panel.folder && folderMembers.containsKey(panel.folder)) {
+                attachMember(panel.folder, member);
+            }
+        }
+        removeView(panel);
+        lockGesture(false);
+        animateLayout = true;
+        requestLayout();
+        invalidate();
+    }
+
+    /** 펼친 폴더에서 타일을 꺼내 손을 뗀 자리(비어 있으면) 또는 첫 빈칸에 둔다. */
+    private void takeOut(TileView member, float gridX, float gridY) {
+        TileView folder = member.owner;
+        List<TileView> members = folderMembers.get(folder);
+        if (folder == null || members == null) return;
+        members.remove(member);
+        member.cell = cellAt(gridX, gridY);
+        if (member.cell == null) member.cell = firstFreeCell(TileLayout.Span.SMALL, null);
+        if (member.cell == null) {
+            members.add(member);
+            return;
+        }
+        detachMember(member);
+        member.manuallyPlaced = true;
+        views.add(member);
+        if (openFolder != null) openFolder.members.remove(member);
+        saveLayout();
+        if (members.size() < 2) dissolveFolder(folder);
+        saveFolders();
+        animateLayout = true;
+        requestLayout();
+    }
+
+    /** 타일이 하나만 남으면 폴더를 풀고 그 타일을 폴더 자리 왼쪽 위에 둔다. */
+    private void dissolveFolder(TileView folder) {
+        List<TileView> members = new ArrayList<>(folderMembers.getOrDefault(folder, List.of()));
+        if (openFolder != null && openFolder.folder == folder) {
+            openFolder.members.clear();
+            closeFolder();
+        }
+        int index = views.indexOf(folder);
+        TileLayout.Cell base = folder.cell;
+        removeFolderView(folder);
+        saveLayout();
+        for (TileView member : members) {
+            if (member.owner != null) detachMember(member);
+            TileLayout.Cell home = base == null ? null
+                    : new TileLayout.Cell(base.position(), TileLayout.Span.SMALL);
+            member.cell = home != null && layout.isFree(home, occupied, null) ? home : firstFreeCell(TileLayout.Span.SMALL, null);
+            if (member.cell == null) member.cell = home;
+            views.add(Math.max(0, Math.min(index < 0 ? views.size() : index, views.size())), member);
+            saveLayout();
+        }
+    }
+
+    /** 그리드 좌표에 있는 빈 1×1 칸(지금 보이는 페이지 기준). */
+    private TileLayout.Cell cellAt(float x, float y) {
+        int page = getParent() instanceof Pager pager ? pager.currentPage() : 0;
+        int column = (int) Math.floor((x - pageOffset(page) - gridLeft + gap / 2f) / pitch());
+        int row = (int) Math.floor((y - getPaddingTop() + gap / 2f) / pitch());
+        if (column < 0 || column >= layout.columns || row < 0 || row >= layout.rowsPerPage) return null;
+        TileLayout.Cell cell = new TileLayout.Cell(new TileLayout.Position(column, page * layout.rowsPerPage + row),
+                TileLayout.Span.SMALL);
+        return layout.isWithinGrid(cell) && layout.isFree(cell, occupied, null) ? cell : null;
+    }
+
+    /** 펼친 폴더: 어둡게 깔고 그 위에 폴더 타일을 1×1 크기로 4줄 배치. */
+    private final class FolderPanel extends FrameLayout {
+        final TileView folder;
+        final List<TileView> members;
+        final RectF box = new RectF();
+        final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final TextPaint hint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        TileView dragging;
+        float downX, downY;
+        boolean dragged;
+
+        FolderPanel(TileView folder, List<TileView> members) {
+            super(TileGrid.this.getContext());
+            this.folder = folder;
+            this.members = new ArrayList<>(members);
+            setWillNotDraw(false);
+            setClipChildren(false);
+            setClipToPadding(false);
+            hint.setTextAlign(Paint.Align.CENTER);
+            hint.setTypeface(LABEL_FONT);
+            for (TileView member : this.members) {
+                if (member.getParent() instanceof ViewGroup parent) parent.removeView(member);
+                resetMemberTransforms(member);
+                member.setVisibility(VISIBLE);
+                addView(member, new FrameLayout.LayoutParams(Math.max(1, unit), Math.max(1, unit)));
+            }
+        }
+
+        private int headerHeight() {
+            return editing ? dp(28) : 0;
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            int columns = layout.columns;
+            int rows = Math.max(1, (members.size() + columns - 1) / columns);
+            float pad = dp(14);
+            float width = spanPixels(columns) + 2 * pad;
+            float height = rows * pitch() - gap + 2 * pad + headerHeight();
+            float x = (getWidth() - width) / 2f;
+            float y = Math.max(dp(8), Math.min(folder.getTop() - pad, getHeight() - height - dp(8)));
+            box.set(x, y, x + width, y + height);
+            for (int i = 0; i < members.size(); i++) {
+                TileView member = members.get(i);
+                if (member == dragging) continue;
+                member.setPivotX(0);
+                member.setPivotY(0);
+                member.setScaleX(1);
+                member.setScaleY(1);
+                member.setTranslationX(box.left + pad + (i % columns) * pitch() - member.getLeft());
+                member.setTranslationY(box.top + pad + headerHeight() + (i / columns) * pitch() - member.getTop());
+            }
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            fill.setStyle(Paint.Style.FILL);
+            fill.setColor(0x66000000);
+            canvas.drawRect(0, 0, getWidth(), getHeight(), fill);
+            float radius = dp(28);
+            fill.setColor(0x6a2c3442);
+            canvas.drawRoundRect(box, radius, radius, fill);
+            fill.setStyle(Paint.Style.STROKE);
+            fill.setStrokeWidth(dp(1));
+            fill.setColor(0x40e4eeff);
+            canvas.drawRoundRect(box, radius, radius, fill);
+            if (editing) {
+                hint.setColor(0xccffffff);
+                hint.setTextSize(sp(12));
+                canvas.drawText(localized("Drag a tile outside to take it out", "Перетащите плитку наружу, чтобы убрать",
+                        "타일을 바깥으로 끌어내면 폴더에서 빠집니다"),
+                        box.centerX(), box.top + dp(20), hint);
+            }
+        }
+
+        private TileView memberAt(float x, float y) {
+            for (TileView member : members) {
+                float left = member.getLeft() + member.getTranslationX();
+                float top = member.getTop() + member.getTranslationY();
+                if (x >= left && x < left + unit && y >= top && y < top + unit) return member;
+            }
+            return null;
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            // 편집 중에는 타일을 끌어 꺼낼 수 있도록 패널이 터치를 받는다.
+            return editing;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            float x = event.getX(), y = event.getY();
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    downX = x;
+                    downY = y;
+                    dragged = false;
+                    dragging = editing ? memberAt(x, y) : null;
+                    if (dragging != null) {
+                        dragging.setTranslationZ(dp(8));
+                        dragging.animateDragScale(1.08f);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (dragging == null) return true;
+                    float dx = x - downX, dy = y - downY;
+                    if (!dragged && Math.hypot(dx, dy) > touchSlop) {
+                        dragged = true;
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    }
+                    if (dragged) {
+                        int index = members.indexOf(dragging);
+                        float pad = dp(14);
+                        float baseX = box.left + pad + (index % layout.columns) * pitch() - dragging.getLeft();
+                        float baseY = box.top + pad + headerHeight() + (index / layout.columns) * pitch() - dragging.getTop();
+                        dragging.setTranslationX(baseX + dx);
+                        dragging.setTranslationY(baseY + dy);
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    TileView member = dragging;
+                    dragging = null;
+                    if (member != null) {
+                        member.setTranslationZ(0);
+                        member.animateDragScale(1f);
+                    }
+                    boolean up = event.getActionMasked() == MotionEvent.ACTION_UP;
+                    if (up && member != null && dragged && !box.contains(x, y)) {
+                        // 폴더 밖에 놓으면 꺼낸다(놓은 칸이 비어 있으면 그 자리에).
+                        float centerX = member.getLeft() + member.getTranslationX() + unit / 2f;
+                        float centerY = member.getTop() + member.getTranslationY() + unit / 2f;
+                        takeOut(member, getLeft() + centerX, getTop() + centerY);
+                        if (openFolder == this && members.size() < 2) closeFolder();
+                        else requestLayout();
+                    } else if (up && !dragged && !box.contains(x, y)) {
+                        closeFolder();
+                    } else {
+                        requestLayout();
+                    }
+                    return true;
+                }
+                default -> {
+                    return true;
+                }
+            }
         }
     }
 
@@ -1041,8 +1670,13 @@ final class TileGrid extends ViewGroup {
     }
 
     private String localized(String english, String russian) {
-        return getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru")
-                ? russian : english;
+        return localized(english, russian, null);
+    }
+
+    private String localized(String english, String russian, String korean) {
+        String language = getResources().getConfiguration().getLocales().get(0).getLanguage();
+        if (korean != null && language.equals("ko")) return korean;
+        return language.equals("ru") ? russian : english;
     }
 
     static final class Pager extends FrameLayout {
@@ -1397,6 +2031,8 @@ final class TileGrid extends ViewGroup {
         float morphGlyphX, morphGlyphY, morphGlyphSize;
         View nativeView;
         TileLayout.Span renderedSpan;
+        // 폴더 안에 들어 있으면 그 폴더(아니면 null)
+        TileView owner;
 
         TileView(TileSource source) {
             super(TileGrid.this.getContext());
@@ -1630,7 +2266,7 @@ final class TileGrid extends ViewGroup {
         void applyCompactInset() {
             View compact = renderers[0];
             if (compact == null || activeMorph) return;
-            int size = compactCircle();
+            int size = owner != null ? -1 : compactCircle();
             ViewGroup.LayoutParams current = compact.getLayoutParams();
             int want = size > 0 ? size : -1;
             if (current != null && current.width == want && current.height == want) return;
@@ -1692,6 +2328,10 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            if (source instanceof FolderSource) {
+                // 큰 원은 안의 타일이 직접 받고, 작은 원 칸은 폴더가 받아 펼친다.
+                return isDeviceLocked.getAsBoolean() || inFolderOverflow(this, event.getX(), event.getY());
+            }
             return isDeviceLocked.getAsBoolean() || !usesNativeTouch() || super.onInterceptTouchEvent(event);
         }
 
@@ -1784,6 +2424,7 @@ final class TileGrid extends ViewGroup {
                 corner = media.cornerRadius(nativeView, corner);
             }
             grip.followCorner(Math.max(dp(2), corner));
+            if (source instanceof FolderSource) layoutFolderMembers(this);
         }
 
         private int ringerSegment = -1;
@@ -1840,10 +2481,10 @@ final class TileGrid extends ViewGroup {
             info.setClassName(editing ? View.class.getName() : android.widget.Button.class.getName());
             if (editing) {
                 info.addAction(new AccessibilityNodeInfo.AccessibilityAction(RESIZE_ACTION,
-                        localized("Change size", "Изменить размер")));
+                        localized("Change size", "Изменить размер", "크기 변경")));
                 if (source.removable()) {
                     info.addAction(new AccessibilityNodeInfo.AccessibilityAction(REMOVE_ACTION,
-                            localized("Remove", "Удалить")));
+                            localized("Remove", "Удалить", "삭제")));
                 }
             }
         }
@@ -1864,6 +2505,20 @@ final class TileGrid extends ViewGroup {
         private void drawFallback(Canvas canvas) {
             float w = getWidth(), h = getHeight();
             if (w == 0 || h == 0) return;
+            if (source instanceof FolderSource) {
+                // 폴더 바탕: 반투명 유리 느낌의 둥근 사각형
+                float round = Math.min(w, h) * .2f;
+                surface.set(0.7f, 0.7f, w - .7f, h - .7f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0x5a3a4658);
+                canvas.drawRoundRect(surface, round, round, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(1));
+                paint.setColor(editing ? 0x88e4eeff : 0x40e4eeff);
+                canvas.drawRoundRect(surface, round, round, paint);
+                paint.setStyle(Paint.Style.FILL);
+                return;
+            }
             float radius = Math.min(w, h) * (.49f - .17f * Math.min(
                     Math.max(0, (w - unit) / pitch()), Math.max(0, (h - unit) / pitch())));
             boolean compact = state != null && w < unit + gap * 1.7f && h < unit + gap * 1.7f;
@@ -1891,6 +2546,7 @@ final class TileGrid extends ViewGroup {
         private void drawMaterialContent(Canvas canvas) {
             float w = getWidth(), h = getHeight();
             if (w == 0 || h == 0 || state == null || renderedSpan == null) return;
+            if (source instanceof FolderSource) return;
             if (nativeView == null) {
                 boolean compact = w < unit + gap * 1.7f && h < unit + gap * 1.7f;
                 drawIcon(canvas, w, h, compact, state.state() == 2 || state.state() == 101);
@@ -1980,7 +2636,7 @@ final class TileGrid extends ViewGroup {
 
         // 1×1 타일 이름: ColorOS 순정 QsLabelView를 동그라미 아래에 붙인다(안 되면 일반 TextView).
         void updateTileName() {
-            boolean show = tileNames && source instanceof NativeTile && nativeView != null
+            boolean show = tileNames && owner == null && source instanceof NativeTile && nativeView != null
                     && TileLayout.Span.SMALL.equals(renderedSpan) && !blending
                     && !(gesture == this && (moving || resizing))
                     && state != null && !TextUtils.isEmpty(state.label());
