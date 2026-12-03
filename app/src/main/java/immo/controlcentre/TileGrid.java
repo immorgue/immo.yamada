@@ -1789,8 +1789,8 @@ final class TileGrid extends ViewGroup {
         private int ringerSegment = -1;
         private final int[] ringerLocation = new int[2];
 
-        // 벨소리 3단 선택: 순정 뷰는 손을 뗄 때만 모드를 바꾼다. 손가락이 다른 칸으로 넘어가는 순간
-        // 그 자리에서 손을 뗐다가 다시 누른 것처럼 전달해 바로 바뀌게 한다(끌기는 계속 이어짐).
+        // 벨소리 3단 선택: 모드 변경은 순정처럼 손을 뗄 때 하고,
+        // 끄는 동안 손가락이 다른 칸으로 넘어갈 때마다 진동만 준다.
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
             if (editing || isDeviceLocked.getAsBoolean() || !(source instanceof NativeTile tile)
                     || !tile.isThreeStageView(nativeView)) {
@@ -1804,16 +1804,7 @@ final class TileGrid extends ViewGroup {
             } else if (action == MotionEvent.ACTION_MOVE && segment >= 0 && ringerSegment >= 0
                     && segment != ringerSegment) {
                 ringerSegment = segment;
-                MotionEvent up = MotionEvent.obtain(event);
-                up.setAction(MotionEvent.ACTION_UP);
-                super.dispatchTouchEvent(up);
-                up.recycle();
-                MotionEvent down = MotionEvent.obtain(event);
-                down.setAction(MotionEvent.ACTION_DOWN);
-                boolean handled = super.dispatchTouchEvent(down);
-                down.recycle();
-                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                return handled;
+                performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK);
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 ringerSegment = -1;
             }
