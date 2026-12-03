@@ -10,8 +10,8 @@ android {
         applicationId = "immo.yamada"
         minSdk = 33
         targetSdk = 37
-        versionCode = 78
-        versionName = "1.0.50.8"
+        versionCode = 79
+        versionName = "1.0.50.9"
     }
     signingConfigs {
         // GitHub Secrets(KEYSTORE_BASE64 등)가 있으면 그 키로, 없으면 디버그 키로 릴리스를 서명한다.

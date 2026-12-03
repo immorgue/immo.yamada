@@ -1459,6 +1459,8 @@ final class TileGrid extends ViewGroup {
         final TextPaint hint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         ValueAnimator animator;
         float progress;
+        // 펼친 카드가 화면 폭을 넘지 않도록 줄이는 비율(1 이하)
+        float fit = 1f;
         boolean closing;
         TileView dragging;
         float downX, downY;
@@ -1526,11 +1528,15 @@ final class TileGrid extends ViewGroup {
 
         /** 펼친 상태의 i번째 타일 왼쪽 위(패널 좌표). */
         private float endX(int i) {
-            return endBox.left + pad() + (i % layout.columns) * pitch();
+            return endBox.left + pad() * fit + (i % layout.columns) * pitch() * fit;
         }
 
         private float endY(int i) {
-            return endBox.top + pad() + headerHeight() + (i / layout.columns) * pitch();
+            return endBox.top + pad() * fit + headerHeight() + (i / layout.columns) * pitch() * fit;
+        }
+
+        private float tileSize() {
+            return unit * fit;
         }
 
         void applyProgress(float value) {
@@ -1547,7 +1553,7 @@ final class TileGrid extends ViewGroup {
                 float fromX = from == null ? endX(i) : from.left - shift;
                 float fromY = from == null ? endY(i) : from.top - top;
                 float fromSize = from == null ? 0 : from.width();
-                float size = lerp(fromSize, unit, Math.min(1f, t));
+                float size = lerp(fromSize, tileSize(), Math.min(1f, t));
                 member.setScaleX(Math.max(.01f, size / unit));
                 member.setScaleY(Math.max(.01f, size / unit));
                 member.setTranslationX(lerp(fromX, endX(i), t) - member.getLeft());
@@ -1556,14 +1562,17 @@ final class TileGrid extends ViewGroup {
             }
             setFolderBackdrop(folder, Math.min(1f, Math.max(0f, value)));
             invalidate();
+            TileGrid.this.invalidate();
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             super.onLayout(changed, left, top, right, bottom);
             int columns = layout.columns;
             int rows = Math.max(1, (members.size() + columns - 1) / columns);
-            float width = spanPixels(columns) + 2 * pad();
-            float height = rows * pitch() - gap + 2 * pad() + headerHeight();
+            float natural = spanPixels(columns) + 2 * pad();
+            fit = Math.min(1f, (getWidth() - 2f * dp(10)) / natural);
+            float width = natural * fit;
+            float height = (rows * pitch() - gap + 2 * pad()) * fit + headerHeight();
             float x = (getWidth() - width) / 2f;
             float y = Math.max(dp(8), Math.min(startBox.top - getTop() - pad(), getHeight() - height - dp(8)));
             endBox.set(x, y, x + width, y + height);
@@ -1622,7 +1631,8 @@ final class TileGrid extends ViewGroup {
             for (TileView member : members) {
                 float left = member.getLeft() + member.getTranslationX();
                 float top = member.getTop() + member.getTranslationY();
-                if (x >= left && x < left + unit && y >= top && y < top + unit) return member;
+                float size = tileSize();
+                if (x >= left && x < left + size && y >= top && y < top + size) return member;
             }
             return null;
         }
@@ -1686,8 +1696,8 @@ final class TileGrid extends ViewGroup {
                         takeOut(handle, Float.NaN, Float.NaN);
                     } else if (up && member != null && dragged && !box.contains(x, y)) {
                         // 폴더 밖에 놓으면 꺼낸다(놓은 칸이 비어 있으면 그 자리에).
-                        float centerX = member.getLeft() + member.getTranslationX() + unit / 2f;
-                        float centerY = member.getTop() + member.getTranslationY() + unit / 2f;
+                        float centerX = member.getLeft() + member.getTranslationX() + tileSize() / 2f;
+                        float centerY = member.getTop() + member.getTranslationY() + tileSize() / 2f;
                         takeOut(member, getLeft() + centerX, getTop() + centerY);
                     } else if (up && !dragged && !box.contains(x, y)) {
                         requestCloseFolder();
@@ -1812,7 +1822,8 @@ final class TileGrid extends ViewGroup {
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        if (!editing) return;
+        // 폴더를 펼친 동안에는 빈칸 테두리가 카드 뒤로 비치지 않게 그리지 않는다.
+        if (!editing || openFolder != null && openFolder.progress > .05f) return;
         Rect clip = canvas.getClipBounds();
         int firstPage = nativeSwipePage >= 0 ? nativeSwipePage : Math.max(0, clip.left / pageStep);
         int lastPage = nativeSwipePage >= 0 ? nativeSwipePage
