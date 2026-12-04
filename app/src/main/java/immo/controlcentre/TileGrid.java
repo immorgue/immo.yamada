@@ -181,7 +181,7 @@ final class TileGrid extends ViewGroup {
     }
 
     void submit(List<TileSource> sources) {
-        closeFolder(false);
+        if (openFolder == null || !openFolder.keepsMembers(sources)) closeFolder(false);
         submitGrid(sources);
     }
 
@@ -1217,7 +1217,7 @@ final class TileGrid extends ViewGroup {
     private final class FolderPanel extends FrameLayout {
         private final TileView folder;
         private final TileLayout.Span memberSpan;
-        private final int memberHeight, cellWidth, columnLimit;
+        private final int memberHeight, cellWidth, columnLimit, cellMargin, edge;
         private ValueAnimator sizeAnimation;
         private final Map<FrameLayout, Rect> previousCells = new LinkedHashMap<>();
         private float animatedWidth, animatedHeight;
@@ -1293,16 +1293,20 @@ final class TileGrid extends ViewGroup {
             contents = new LinearLayout(getContext());
             contents.setOrientation(LinearLayout.VERTICAL);
             contents.setGravity(Gravity.CENTER_HORIZONTAL);
-            contents.setPadding(dp(18), dp(18), dp(18), dp(18));
             contents.setClipChildren(false);
             contents.setClipToPadding(false);
 
             columnLimit = wideFolders ? 2 : 4;
             int columns = Math.min(columnLimit, members.size());
-            int width = Math.max(dp(36), (folderHost.getWidth() - dp(64)) / columns - dp(10));
-            int side = Math.min(dp(70), wideFolders ? (width - dp(8)) / 2 : width);
+            // Members use the same 1x1 size and spacing as the grid, so a tile keeps its size when the folder opens.
+            cellMargin = gap / 2;
+            edge = Math.max(0, dp(10) - cellMargin);
+            contents.setPadding(edge, edge, edge, edge);
+            int hostWidth = folderHost.getWidth() > 0 ? folderHost.getWidth() : getResources().getDisplayMetrics().widthPixels;
+            int fit = (hostWidth - dp(24) - 2 * edge) / columns - 2 * cellMargin;
+            int side = Math.max(dp(36), Math.min(unit, wideFolders ? (fit - gap) / 2 : fit));
             memberHeight = side;
-            cellWidth = wideFolders ? side * 2 + dp(8) : side;
+            cellWidth = wideFolders ? side * 2 + gap : side;
             LinearLayout row = null;
             for (int i = 0; i < members.size(); i++) {
                 if (i % columns == 0) {
@@ -1321,7 +1325,7 @@ final class TileGrid extends ViewGroup {
                 member.grip.setVisibility(INVISIBLE);
                 member.removeHandle.setVisibility(GONE);
                 LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(cellWidth, side);
-                params.setMargins(dp(5), dp(5), dp(5), dp(5));
+                params.setMargins(cellMargin, cellMargin, cellMargin, cellMargin);
                 FrameLayout cell = new FrameLayout(getContext());
                 cell.setClipChildren(false);
                 cells.add(cell);
@@ -1330,10 +1334,14 @@ final class TileGrid extends ViewGroup {
                 if (editing) addEditorHandle(cell, member);
             }
             card.addView(contents, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-            addView(card, new FrameLayout.LayoutParams(columns * (cellWidth + dp(10)) + dp(36),
-                    ((members.size() + columns - 1) / columns) * (side + dp(10)) + dp(36), Gravity.CENTER));
+            addView(card, new FrameLayout.LayoutParams(cardWidth(columns),
+                    cardHeight((members.size() + columns - 1) / columns), Gravity.CENTER));
             card.setAlpha(0);
         }
+
+        private int cardWidth(int columns) { return columns * (cellWidth + 2 * cellMargin) + 2 * edge; }
+
+        private int cardHeight(int rows) { return rows * (memberHeight + 2 * cellMargin) + 2 * edge; }
 
         private void prepareMemberRenderer(TileView member) {
             member.syncRenderer(memberSpan);
@@ -1361,12 +1369,12 @@ final class TileGrid extends ViewGroup {
             button.setShape(android.graphics.drawable.GradientDrawable.OVAL);
             button.setColor(0xffe5eeff);
             extract.setBackground(button);
-            extract.setContentDescription(localized("Take out of folder", "Убрать из папки"));
-            extract.setOnClickListener(v -> animateExtraction(cell, member));
+            extract.setContentDescription(localized("Remove", "Удалить"));
+            extract.setOnClickListener(v -> animateRemoval(cell, member));
             cell.addView(extract, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP | Gravity.LEFT));
         }
 
-        private void animateExtraction(FrameLayout cell, TileView member) {
+        private void animateRemoval(FrameLayout cell, TileView member) {
             if (closing || removingCell != null || !previousCells.isEmpty() || dragged != null || progress < .96f) return;
             int index = cells.indexOf(cell);
             if (index < 0) return;
@@ -1378,14 +1386,14 @@ final class TileGrid extends ViewGroup {
                         if (openFolder != this || removingCell != cell) return;
                         removingCell = null;
                         String id = folder.source.id();
+                        String removedId = member.source.id();
                         List<String> remaining = new ArrayList<>(folders.get(id));
-                        if (!remaining.remove(member.source.id())) return;
+                        if (!remaining.remove(removedId)) return;
                         rememberCellPositions(cell);
                         members.remove(index);
                         cells.remove(index);
+                        // Detach the view from the folder so the grid can dispose of it below.
                         restoreMemberToGrid(member);
-                        // Its old cell may now belong to the folder, so reserve the live grid first.
-                        member.cell = null;
                         LinearLayout row = (LinearLayout) cell.getParent();
                         int rowIndex = contents.indexOfChild(row);
                         row.removeView(cell);
@@ -1403,7 +1411,12 @@ final class TileGrid extends ViewGroup {
                         Map<String, List<String>> saved = new LinkedHashMap<>(folders);
                         if (remaining.size() < 2) saved.remove(id);
                         preferences.saveFolders(saved);
-                        submitGrid(installedSources);
+                        // Drop the tile locally first so it never flashes back into the grid,
+                        // then ask the stock panel to delete it. Only dragging a tile out keeps it.
+                        List<TileSource> kept = new ArrayList<>(installedSources);
+                        kept.removeIf(source -> source.id().equals(removedId));
+                        submitGrid(kept);
+                        remove.accept(removedId);
                         if (members.isEmpty()) dismiss();
                         else animateCardSize();
                     }).start();
@@ -1425,8 +1438,8 @@ final class TileGrid extends ViewGroup {
             animatedWidth = card.getWidth();
             animatedHeight = card.getHeight();
             FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) card.getLayoutParams();
-            params.width = columns * (cellWidth + dp(10)) + dp(36);
-            params.height = rows * (memberHeight + dp(10)) + dp(36);
+            params.width = cardWidth(columns);
+            params.height = cardHeight(rows);
             card.setLayoutParams(params);
         }
 
@@ -1798,6 +1811,14 @@ final class TileGrid extends ViewGroup {
             folder.verticalContent.setAlpha(anchorAlpha);
             folder.setImportantForAccessibility(anchorAccessibility);
             for (TileView member : members) restoreMemberToGrid(member);
+        }
+
+        // True when every tile still in this folder is unchanged in the incoming list.
+        boolean keepsMembers(List<TileSource> sources) {
+            for (TileView member : members) {
+                if (!sources.contains(member.source)) return false;
+            }
+            return true;
         }
 
         private void restoreMemberToGrid(TileView member) {
