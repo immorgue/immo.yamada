@@ -1721,6 +1721,11 @@ final class TileGrid extends ViewGroup {
     private final Path rimPath = new Path();
     private final Rect materialPadding = new Rect();
 
+    private static Drawable stackedMaterial(NativeTile.PanelMaterial material) {
+        return material.themeLayer() == null ? material.baseLayer()
+                : new LayerDrawable(new Drawable[]{material.baseLayer(), material.themeLayer()});
+    }
+
     /**
      * 순정 재질 바탕을 뷰 전체가 꽉 차게 그린다. 재질은 자기 테두리 안쪽으로 조금 들여 그리므로
      * 여백만큼(최소 8dp) 바깥으로 키워 그리고, 넘친 부분은 뷰의 외곽선이 잘라 낸다.
@@ -1916,6 +1921,7 @@ final class TileGrid extends ViewGroup {
         NativeTile.PanelMaterial cardMaterial;
         boolean cardMaterialTried;
         float cardRadius;
+        boolean cardStock;
 
         FolderPanel(TileView folder, List<TileView> members, RectF startBox, Map<TileView, RectF> starts) {
             super(TileGrid.this.getContext());
@@ -1951,6 +1957,7 @@ final class TileGrid extends ViewGroup {
                 }
 
                 @Override protected void onDraw(Canvas canvas) {
+                    if (cardStock) return;
                     if (cardMaterial != null) drawMaterialFilled(canvas, cardMaterial.baseLayer(), getWidth(), getHeight());
                     bounds.set(.7f, .7f, getWidth() - .7f, getHeight() - .7f);
                     drawSoftRim(canvas, bounds, cardRadius, rim, 1f);
@@ -1974,6 +1981,13 @@ final class TileGrid extends ViewGroup {
                 cardMaterialTried = true;
                 NativeTile tile = anyNativeTile();
                 cardMaterial = tile == null ? null : tile.panelMaterial(cardBackground, null);
+                ViewOutlineProvider stock = tile == null ? null : tile.panelOutline();
+                if (cardMaterial != null && stock != null) {
+                    // 순정 외곽선 + 바탕·테마 층 그대로(접힌 폴더·미디어 타일과 같은 재질)
+                    cardStock = true;
+                    cardBackground.setOutlineProvider(stock);
+                    cardBackground.setBackground(stackedMaterial(cardMaterial));
+                }
                 if (cardMaterial != null) {
                     cardBackground.setClipToOutline(true);
                     cardBackground.setVisibility(VISIBLE);
@@ -3319,6 +3333,7 @@ final class TileGrid extends ViewGroup {
         private NativeTile.PanelMaterial folderMaterial;
         // 순정 미디어 타일 모서리(있으면 폴더도 똑같은 곡선)
         private ViewOutlineProvider stockOutline;
+        private boolean stockLayers;
         private final Path stockRim = new Path();
 
         /**
@@ -3340,9 +3355,13 @@ final class TileGrid extends ViewGroup {
                 });
                 folderMaterial = tile.panelMaterial(material, null);
                 if (folderMaterial != null) {
-                    // 외곽선으로 자르고, 바탕 층은 drawFallback에서 외곽선보다 넉넉히 크게 그린다.
-                    // (재질이 자기 안쪽으로 들여 그려서 폴더 안에 또 하나의 둥근 사각형이 생기던 문제)
                     material.setClipToOutline(true);
+                    if (stockOutline != null) {
+                        // 순정 미디어 타일과 같은 외곽선이면 바탕 층 + 테마 층(겉면 유리·빛)을 그대로 겹쳐
+                        // 미디어 타일과 똑같이 보이게 한다.
+                        stockLayers = true;
+                        material.setBackground(stackedMaterial(folderMaterial));
+                    }
                 }
             }
             return folderMaterial != null;
@@ -3356,10 +3375,13 @@ final class TileGrid extends ViewGroup {
                 float round = Math.min(w, h) * FOLDER_ROUND;
                 surface.set(0.7f, 0.7f, w - .7f, h - .7f);
                 if (installFolderMaterial()) {
-                    drawMaterialFilled(canvas, folderMaterial.baseLayer(), w, h);
-                    if (stockOutline != null && outlinePath(material, stockOutline, stockRim)) {
-                        drawRimPath(canvas, stockRim, surface, paint, editing ? 1.6f : 1f);
+                    if (stockLayers) {
+                        // 순정 재질이 겉면과 빛까지 그린다. 편집 중에만 테두리를 살짝 더한다.
+                        if (editing && outlinePath(material, stockOutline, stockRim)) {
+                            drawRimPath(canvas, stockRim, surface, paint, 1.2f);
+                        }
                     } else {
+                        drawMaterialFilled(canvas, folderMaterial.baseLayer(), w, h);
                         drawSoftRim(canvas, surface, round, paint, editing ? 1.6f : 1f);
                     }
                 } else {
