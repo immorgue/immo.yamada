@@ -2027,7 +2027,7 @@ final class TileGrid extends FrameLayout {
         }
     }
 
-    private final class FolderPreview extends FrameLayout {
+        private final class FolderPreview extends FrameLayout {
         private final String id;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final NativeTile nativeTile;
@@ -2062,7 +2062,9 @@ final class TileGrid extends FrameLayout {
         }
 
         void syncMembers() {
-            List<TileView> members = folderMembers(id).stream().limit(FOLDER_PREVIEW_COUNT).toList();
+            List<TileView> allMembers = folderMembers(id);
+            List<TileView> members = allMembers.stream().limit(FOLDER_PREVIEW_COUNT).toList();
+            int directCount = allMembers.size() <= 4 ? 4 : 3;
             for (String key : List.copyOf(thumbnails.keySet())) {
                 Thumbnail current = thumbnails.get(key);
                 if (members.stream().noneMatch(member -> member.source == current.tile())) {
@@ -2085,17 +2087,19 @@ final class TileGrid extends FrameLayout {
             for (int i = 0; i < members.size(); i++) {
                 Thumbnail thumbnail = thumbnails.get(members.get(i).source.id());
                 if (thumbnail != null) {
-                    thumbnail.view().setImportantForAccessibility(i < 3 ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    thumbnail.view().setImportantForAccessibility(i < directCount ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
                             : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 }
             }
+            expand.setVisibility(allMembers.size() > 4 ? VISIBLE : GONE);
             expand.bringToFront();
             requestLayout();
         }
 
         View quickAnchor(String spec) {
             List<TileView> members = folderMembers(id);
-            for (int i = 0; i < Math.min(3, members.size()); i++) {
+            int directCount = members.size() <= 4 ? 4 : 3;
+            for (int i = 0; i < Math.min(directCount, members.size()); i++) {
                 if (!members.get(i).source.id().equals(spec)) continue;
                 Thumbnail thumbnail = thumbnails.get(spec);
                 return thumbnail == null ? null : thumbnail.tile().dialogAnchor(thumbnail.view());
@@ -2145,9 +2149,13 @@ final class TileGrid extends FrameLayout {
             applyAppearance();
             List<TileView> members = folderMembers(id);
             float side = Math.min(getWidth(), getHeight()) * .37f;
-            float expandX = getWidth() * .71f, expandY = getHeight() * .71f;
-            expand.layout(Math.round(expandX - side / 2), Math.round(expandY - side / 2),
-                    Math.round(expandX + side / 2), Math.round(expandY + side / 2));
+            if (members.size() > 4) {
+                float expandX = getWidth() * .71f, expandY = getHeight() * .71f;
+                expand.layout(Math.round(expandX - side / 2), Math.round(expandY - side / 2),
+                        Math.round(expandX + side / 2), Math.round(expandY + side / 2));
+            } else {
+                expand.layout(0, 0, 0, 0);
+            }
             for (int i = 0; i < members.size(); i++) {
                 Thumbnail thumbnail = thumbnails.get(members.get(i).source.id());
                 if (thumbnail == null) continue;
@@ -2218,10 +2226,10 @@ final class TileGrid extends FrameLayout {
 
         private void thumbnailBounds(int i, RectF out) {
             float side = Math.min(getWidth(), getHeight()) * .37f;
-            float centerX = getWidth() * (i == 1 ? .71f : .29f);
-            float centerY = getHeight() * (i == 2 ? .71f : .29f);
+            float centerX = getWidth() * (i == 1 || i == 3 ? .71f : .29f);
+            float centerY = getHeight() * (i == 2 || i == 3 ? .71f : .29f);
             float shownSize = side;
-            if (i >= 3) {
+            if (i >= 4 || (i == 3 && folderMembers(id).size() > 4)) {
                 int index = Math.min(i, FOLDER_PREVIEW_COUNT - 1) - 3;
                 float step = side / 2;
                 centerX = getWidth() * .71f - side / 2 + (index % 2 + .5f) * step;
@@ -2243,11 +2251,13 @@ final class TileGrid extends FrameLayout {
             }
             super.dispatchDraw(canvas);
             List<TileView> members = folderMembers(id);
+            int directCount = members.size() <= 4 ? 4 : 3;
             float size = Math.min(width, height) * .235f;
-            for (int i = 0; i < Math.min(3, members.size()); i++) {
+            for (int i = 0; i < Math.min(directCount, members.size()); i++) {
                 TileView member = members.get(i);
                 if (member.state == null || thumbnails.containsKey(member.source.id())) continue;
-                float x = width * (i == 1 ? .71f : .29f), y = height * (i == 2 ? .71f : .29f);
+                float x = width * (i == 1 || i == 3 ? .71f : .29f);
+                float y = height * (i == 2 || i == 3 ? .71f : .29f);
                 int save = canvas.save();
                 canvas.translate(x - size, y - size);
                 member.drawIcon(canvas, size * 2, size * 2, true, member.state.state() == 2);
