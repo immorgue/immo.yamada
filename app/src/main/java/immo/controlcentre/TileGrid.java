@@ -1651,6 +1651,38 @@ final class TileGrid extends ViewGroup {
         out.close();
     }
 
+    private static java.lang.reflect.Field outlinePathField;
+
+    /** 외곽선 제공자가 만든 모양을 Path로 꺼낸다(테두리 빛을 같은 곡선으로 그리기 위해). */
+    private static boolean outlinePath(View view, ViewOutlineProvider provider, Path out) {
+        Outline outline = new Outline();
+        try {
+            provider.getOutline(view, outline);
+        } catch (RuntimeException error) {
+            return false;
+        }
+        try {
+            if (outlinePathField == null) {
+                outlinePathField = Outline.class.getDeclaredField("mPath");
+                outlinePathField.setAccessible(true);
+            }
+            Object path = outlinePathField.get(outline);
+            if (path instanceof Path shape && !shape.isEmpty()) {
+                out.set(shape);
+                return true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // 숨은 필드를 못 읽으면 아래 둥근 사각형으로
+        }
+        Rect rect = new Rect();
+        if (outline.getRect(rect) && outline.getRadius() >= 0) {
+            out.reset();
+            out.addRoundRect(new RectF(rect), outline.getRadius(), outline.getRadius(), Path.Direction.CW);
+            return true;
+        }
+        return false;
+    }
+
     private static void squircleOutline(View view, Outline outline, float radius) {
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             Path path = new Path();
@@ -1687,6 +1719,24 @@ final class TileGrid extends ViewGroup {
     }
 
     private final Path rimPath = new Path();
+
+    /** 주어진 모양 그대로 은은한 테두리 빛(바깥 절반은 외곽선에 잘리므로 2배 굵기). */
+    private void drawRimPath(Canvas canvas, Path shape, RectF bounds, Paint paint, float strength) {
+        Shader previous = paint.getShader();
+        paint.setAntiAlias(true);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(dp(2));
+        int bright = Math.min(255, Math.round(64 * strength));
+        int faint = Math.min(255, Math.round(14 * strength));
+        int lower = Math.min(255, Math.round(30 * strength));
+        paint.setShader(new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
+                new int[]{Color.argb(bright, 255, 255, 255), Color.argb(faint, 255, 255, 255),
+                        Color.argb(faint, 255, 255, 255), Color.argb(lower, 255, 255, 255)},
+                new float[]{0f, .4f, .75f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawPath(shape, paint);
+        paint.setShader(previous);
+        paint.setStyle(Paint.Style.FILL);
+    }
     private int backdropBlurRadius;
     private RenderEffect backdropBlur;
 
@@ -3238,6 +3288,9 @@ final class TileGrid extends ViewGroup {
 
         private boolean folderMaterialTried;
         private NativeTile.PanelMaterial folderMaterial;
+        // 순정 미디어 타일 모서리(있으면 폴더도 똑같은 곡선)
+        private ViewOutlineProvider stockOutline;
+        private final Path stockRim = new Path();
 
         /**
          * 폴더 바탕에 순정 패널 재질을 입힌다. 재질을 바탕 뷰 자체에 붙이고 그 뷰의 둥근 외곽선으로
@@ -3248,7 +3301,10 @@ final class TileGrid extends ViewGroup {
                 NativeTile tile = anyNativeTile();
                 if (tile == null) return false;
                 folderMaterialTried = true;
-                material.setOutlineProvider(new ViewOutlineProvider() {
+                stockOutline = tile.panelOutline();
+                if (stockOutline != null) {
+                    material.setOutlineProvider(stockOutline);
+                } else material.setOutlineProvider(new ViewOutlineProvider() {
                     @Override public void getOutline(View view, Outline outline) {
                         squircleOutline(view, outline, Math.min(view.getWidth(), view.getHeight()) * FOLDER_ROUND);
                     }
@@ -3271,7 +3327,11 @@ final class TileGrid extends ViewGroup {
                 float round = Math.min(w, h) * FOLDER_ROUND;
                 surface.set(0.7f, 0.7f, w - .7f, h - .7f);
                 if (installFolderMaterial()) {
-                    drawSoftRim(canvas, surface, round, paint, editing ? 1.6f : 1f);
+                    if (stockOutline != null && outlinePath(material, stockOutline, stockRim)) {
+                        drawRimPath(canvas, stockRim, surface, paint, editing ? 1.6f : 1f);
+                    } else {
+                        drawSoftRim(canvas, surface, round, paint, editing ? 1.6f : 1f);
+                    }
                 } else {
                     drawGlass(canvas, surface, round, paint, 0f, editing);
                 }
