@@ -2467,7 +2467,8 @@ final class TileGrid extends ViewGroup {
                 draggableControl = !grid.editing && tile != null
                         && (!grid.isDeviceLocked.getAsBoolean() || tile.source.nativeTouchOnKeyguard())
                         && (tile.source instanceof NativeWidgets.Slider
-                        || tile.source instanceof NativeWidgets.Media && tile.cell.span().rows() > 1);
+                        || tile.source instanceof NativeWidgets.Media && tile.cell.span().rows() > 1
+                        || tile.source instanceof NativeTile nt && nt.isThreeStageView(tile.nativeView));
                 resetPageLag();
                 if (usesLandscapePaging() && grid.pageCount > 1) velocityTracker = VelocityTracker.obtain();
             }
