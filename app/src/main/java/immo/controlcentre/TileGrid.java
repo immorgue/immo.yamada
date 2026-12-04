@@ -1,22 +1,25 @@
 package immo.controlcentre;
 
-import android.content.Context;
 import android.animation.ValueAnimator;
+import android.annotation.SuppressLint;
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.RenderEffect;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.os.SystemClock;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.os.SystemClock;
 import android.util.TypedValue;
-import android.view.HapticFeedbackConstants;
 import android.view.Gravity;
-import android.view.LayoutInflater;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -24,1300 +27,1462 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.view.animation.DecelerateInterpolator;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.BooleanSupplier;
-import java.util.function.Predicate;
+import java.util.function.Consumer;
 
-final class TileGrid extends ViewGroup {
-    private TileLayout layout = new TileLayout(TileLayout.COLUMNS, TileLayout.ROWS_PER_PAGE);
+@SuppressLint("ViewConstructor")
+final class TileGrid extends FrameLayout {
+    static final String FOLDER_PREFIX = "folder:";
+    private static final int RESIZE_ACTION = 0x51a001;
+    private static final int REMOVE_ACTION = 0x51a002;
+    private static final int MAGNET_DELAY_MS = 180;
+    private static final int EDGE_PAGE_DELAY_MS = 450;
+    private static final int FOLDER_HOVER_DELAY_MS = 420;
+    private static final int FOLDER_FALLBACK_COLOR = 0x45808080;
+    private static final int FOLDER_PREVIEW_COUNT = 6;
     private static final Typeface LABEL_FONT = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-    private static final int RESIZE_ACTION = View.generateViewId();
-    private static final int REMOVE_ACTION = View.generateViewId();
-    private static final long DROP_DWELL_MS = 35;
-    private static final long FOLDER_DWELL_MS = 450;
-    private static final int FOLDER_PREVIEW_COUNT = 7;
-    private static final int FOLDER_FALLBACK_COLOR = 0xa632353c;
-    private static final int FOLDER_CAPACITY = 8;
-    private static final long EDGE_PAGE_DELAY_MS = 420;
-    private static final float HOVER_KEEP_RADIUS = .58f;
-    private final Map<String, TileView> tiles = new LinkedHashMap<>();
-    private final GridPreferences preferences;
-    private final Consumer<String> remove;
-    private final BooleanSupplier isDeviceLocked;
-    private final Runnable requestUnlock;
-    private boolean locked;
-    private final ResizeSpring.Api springApi;
-    private final NativeReflow reflow;
-    private final Object itemAnimator;
-    private final Runnable finishResize = this::finishResize;
-    private final Runnable turnDragPage = this::turnDragPage;
-    private final Runnable previewOccupiedDrop = this::previewOccupiedDrop;
-    private final Runnable settleDragMagnet = this::settleDragMagnet;
-    private final Runnable armFolderDrop = this::armFolderDrop;
-    private final List<TileView> views = new ArrayList<>();
-    private final List<TileLayout.Cell> occupied = new ArrayList<>();
-    private final Paint emptyCell = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF moveFrame = new RectF();
-    private final RenderEffect[] dragBlur = new RenderEffect[9];
-    private final Set<TileLayout.Cell> manuallyPlaced = new HashSet<>();
-    private final boolean[] joinedRows = new boolean[TileLayout.MAX_SAVED_ROWS];
-    private final int gap;
-    private final int resizeOvertravel;
-    private final int touchSlop;
-    private final RectF resizeStart = new RectF();
-    private final RectF dragStart = new RectF();
-    private final Map<TileLayout.Span, List<TileLayout.Cell>> resizeChoices = new LinkedHashMap<>();
-    private boolean editing;
-    private boolean listening;
-    private boolean animateLayout;
-    private int unit;
-    private int pageStep, gridLeft, pageCount = 1;
-    private int nativeSwipePage = -1;
-    private int contentRows;
-    private TileView gesture;
-    private int pointer = -1;
-    private float downX, downY;
-    private float dragDx, dragDy;
-    private int pagePointer = -1;
-    private float pageFingerX, pageFingerY;
-    private boolean secondFingerPaged;
-    private boolean tileNames;
-    private PanelSettings.Appearance appearance = PanelSettings.DEFAULT_APPEARANCE;
-    private final int stockTileLabelLayout, stockTileLabelId;
-    private final int tileNameTextSize, tileNameLineHeight, tileNameTop;
-    private final StockLabelApi stockLabelApi;
-    private float dragSpeed, lastFingerX, lastFingerY;
-    private long lastFingerTime, lastFingerMotion;
-    private int dragPageDirection;
-    private boolean resizing, resizeMoved, removing, moving;
-    private boolean settling;
-    private TileLayout.Span snap;
-    private int minWidth, minHeight, maxWidth, maxHeight;
-    private TileLayout.Cell dropCell;
-    private TileLayout.Cell hoverCell;
-    private List<TileLayout.Cell> previewLayout;
-    private List<TileLayout.Cell> resizeTargetLayout;
-    private FullWidthResize lastFullWidthResize;
-    private ResizeSpring spring;
-    private List<TileSource> installedSources = List.of();
-    private final Map<String, List<String>> folders;
-    private TileView folderHover;
-    private boolean folderDropArmed;
-    private TileView folderFlight;
-    private FolderCreation pendingFolderCreation;
+    private static final RenderEffect[] dragBlur = new RenderEffect[13];
 
-    private record FolderCreation(String id, RectF first, RectF second) {}
-    private TileView presentedFolderTarget, presentedFolderDrag;
-    private ValueAnimator folderHoverAnimator;
-    private float folderHoverProgress;
-    private final FrameLayout folderHost;
-    private final FolderSpring.Api folderSpring;
-    private FolderPanel openFolder;
-    private boolean wideFolders;
-
-    void setWideFolders(boolean enabled) {
-        if (wideFolders == enabled) return;
-        closeFolder();
-        wideFolders = enabled;
+    static {
+        for (int i = 1; i < dragBlur.length; i++) {
+            float radius = i * 1.15f;
+            dragBlur[i] = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
+        }
     }
 
-    boolean hasFolderTouch(MotionEvent event) {
-        return openFolder != null && event.getActionMasked() != MotionEvent.ACTION_DOWN;
+    private final List<TileSource> installedSources = new ArrayList<>();
+    private final List<TileView> views = new ArrayList<>();
+    private final Map<String, TileView> tiles = new HashMap<>();
+    private final Map<String, TileSource> sources = new HashMap<>();
+    private final Map<String, List<String>> folders = new LinkedHashMap<>();
+    private final List<TileLayout.Cell> occupied = new ArrayList<>();
+    private final List<Boolean> manuallyPlaced = new ArrayList<>();
+    private final Paint emptyCell = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint folderRing = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint folderTargetFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Rect bounds = new Rect();
+    private final TilePreferences preferences;
+    private TileAppearance appearance = TileAppearance.DEFAULT;
+    private final Consumer<String> remove;
+    private final Runnable onEditChanged;
+    private final BooleanSupplier isDeviceLocked;
+    private final Runnable requestUnlock;
+    private final int touchSlop;
+    private final boolean showTileNames;
+    private final boolean compactNameStyle;
+    private final int tileNameTextSize;
+    private final int tileNameTop;
+    private final int tileNameLineHeight;
+    private final int rowStepOffset;
+    private final StockLabelApi stockLabelApi = StockLabelApi.resolve();
+    private final ColorStateList stockTileNameColors = resolveStockTileNameColors();
+    private final int stockTileNameColor = resolveStockTileNameColor();
+    private final LayoutReflow reflow = LayoutReflow.resolve(getContext());
+    private final FolderSpringApi folderSpring = FolderSpringApi.resolve(getContext().getClassLoader());
+    private final Object itemAnimator = reflow == null ? null : reflow.animator();
+    private TileLayout layout = TileLayout.forColumns(TileLayout.COLUMNS, TileLayout.PORTRAIT_ROWS);
+    private int unit, gap, gridLeft, pageStep, pageCount = 1, contentRows = layout.rowsPerPage;
+    private boolean[] joinedRows = new boolean[0];
+    private int nativeSwipePage = -1;
+    private float pageLag;
+    private TileView gesture, hover, folderHover;
+    private boolean moving, resizing, resizeMoved, removing, settling, editing, animateLayout, folderDropArmed;
+    private boolean locked;
+    private int pointer = -1, dragPageDirection;
+    private int pagePointer = -1;
+    private boolean secondFingerPaged;
+    private float downX, downY, pageFingerX, pageFingerY, dragDx, dragDy;
+    private float resizeStartX, resizeStartY, resizeWidth, resizeHeight, resizeReferenceWidth, resizeReferenceHeight;
+    private float folderHoverProgress;
+    private TileLayout.Span snap;
+    private TileLayout.Cell hoverCell, dropCell;
+    private List<TileLayout.Cell> previewLayout, resizeTargetLayout;
+    private FullWidthResize lastFullWidthResize;
+    private final Map<TileLayout.Span, List<TileLayout.Cell>> resizeChoices = new HashMap<>();
+    private FolderOverlay openFolder;
+    private TileView folderFlight;
+    private FolderCreation pendingFolderCreation;
+    private ResizeSpring spring;
+    private ValueAnimator folderHoverAnimation;
+    private final Runnable settleDragMagnet = this::settleDragMagnet;
+    private final Runnable previewOccupiedDrop = this::previewOccupiedDrop;
+    private final Runnable turnDragPage = this::turnDragPage;
+    private final Runnable armFolderDrop = this::armFolderDrop;
+    private final Runnable finishResize = this::finishResize;
+
+    TileGrid(Context context, TilePreferences preferences, Consumer<String> remove, Runnable onEditChanged,
+             BooleanSupplier isDeviceLocked, Runnable requestUnlock) {
+        super(context);
+        this.preferences = preferences;
+        this.remove = remove;
+        this.onEditChanged = onEditChanged;
+        this.isDeviceLocked = isDeviceLocked;
+        this.requestUnlock = requestUnlock;
+        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        showTileNames = readTileNamePreference();
+        compactNameStyle = isCompactNameStyle();
+        tileNameTextSize = Math.round(stockDimension("qs_tile_text_size", 11) * tileNameFontScale());
+        tileNameTop = Math.round(stockDimension("qs_label_view_margin_top", 4) * (compactNameStyle ? .45f : 1f));
+        tileNameLineHeight = resolveTileNameLineHeight();
+        rowStepOffset = Math.max(0, stockDimension("qs_tile_margin_vertical_bottom", 8) - tileNameTop);
+        setWillNotDraw(false);
+        setClipChildren(false);
+        setClipToPadding(false);
+        setLayoutDirection(LAYOUT_DIRECTION_LTR);
+        emptyCell.setStyle(Paint.Style.FILL);
+        folderRing.setStyle(Paint.Style.STROKE);
+        folderRing.setStrokeWidth(dp(2));
+        folderTargetFill.setStyle(Paint.Style.FILL);
     }
 
     private record FullWidthResize(TileView tile, TileLayout.Span previousSize,
                                    List<TileLayout.Cell> before, List<TileLayout.Cell> after) {}
 
-    TileGrid(Context context, GridPreferences preferences, Consumer<String> remove,
-             ResizeSpring.Api springApi, NativeReflow reflow, Object itemAnimator,
-             BooleanSupplier isDeviceLocked, Runnable requestUnlock, ClassLoader stockLoader, FrameLayout folderHost) {
-        super(context);
-        this.preferences = preferences;
-        this.folderHost = folderHost;
-        folderSpring = FolderSpring.Api.resolve(stockLoader);
-        folders = preferences.folders();
-        this.remove = remove;
-        this.isDeviceLocked = isDeviceLocked;
-        this.requestUnlock = requestUnlock;
-        this.springApi = springApi;
-        this.reflow = reflow;
-        this.itemAnimator = itemAnimator;
-        gap = dp(12);
-        stockTileLabelLayout = stockResource("oplus_separate_qs_tile_label", "layout");
-        stockTileLabelId = stockResource("tile_label_text", "id");
-        stockLabelApi = StockLabelApi.resolve(stockLoader);
-        LabelMetrics metrics = stockLabelMetrics(stockLoader);
-        tileNameTextSize = metrics.textSize();
-        tileNameLineHeight = metrics.lineHeight();
-        tileNameTop = stockDimension("qs_one_x_one_label_margin_top", 4);
-        resizeOvertravel = dp(12);
-        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-        for (int i = 1; i < dragBlur.length; i++) {
-            float radius = i * .5f * getResources().getDisplayMetrics().density;
-            dragBlur[i] = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL);
-        }
-        setWillNotDraw(false);
-        emptyCell.setStyle(Paint.Style.STROKE);
-        emptyCell.setStrokeWidth(dp(1));
-        setClipChildren(false);
-        setClipToPadding(false);
-        setPadding(dp(8), dp(6), dp(8), dp(12));
-        setLayoutDirection(LAYOUT_DIRECTION_LTR);
-    }
+    private record FolderCreation(String id, RectF first, RectF second) {}
 
-    void submit(List<TileSource> sources) {
-        if (openFolder == null || !openFolder.keepsMembers(sources)) closeFolder(false);
-        submitGrid(sources);
-    }
-
-    private void submitGrid(List<TileSource> sources) {
-        cancelFolderFlight();
-        installedSources = List.copyOf(sources);
-        List<TileSource> visibleSources = new ArrayList<>(sources);
-        Set<String> grouped = new HashSet<>();
-        for (var entry : folders.entrySet()) {
-            List<String> members = entry.getValue().stream().filter(id -> !grouped.contains(id)
-                    && sources.stream().anyMatch(source -> source.id().equals(id) && source instanceof NativeTile)).toList();
-            boolean open = openFolder != null && openFolder.folder.source.id().equals(entry.getKey());
-            if (!open && members.size() < 2) continue;
-            grouped.addAll(members);
-            TileView existing = tiles.get(entry.getKey());
-            visibleSources.add(existing != null && existing.source instanceof FolderSource
-                    ? existing.source : new FolderSource(entry.getKey()));
-        }
-        Map<String, TileSource> incoming = new LinkedHashMap<>();
-        for (TileSource source : visibleSources) incoming.put(source.id(), source);
-        if (!new ArrayList<>(tiles.keySet()).equals(new ArrayList<>(incoming.keySet()))) {
-            cancelGesture();
-        }
-        for (String id : List.copyOf(tiles.keySet())) {
-            TileView old = tiles.get(id);
-            if (incoming.get(id) != old.source) {
-                if (old == gesture) cancelGesture();
-                old.stop();
-                old.cancelMotion();
-                old.releaseNativeView();
-                removeView(old);
-                tiles.remove(id);
-            }
-        }
-        for (TileSource source : visibleSources) {
-            if (tiles.containsKey(source.id())) continue;
-            TileView view = new TileView(source);
-            tiles.put(source.id(), view);
-            addView(view);
-            if (listening) view.start();
-        }
-        views.clear();
-        for (TileView view : tiles.values()) {
-            view.setVisibility(!view.inFolderPanel && grouped.contains(view.source.id()) ? GONE : VISIBLE);
-        }
-        for (String id : preferences.legacyOrder()) {
-            TileView view = tiles.get(id);
-            if (view != null && !grouped.contains(id) && !views.contains(view)) views.add(view);
-        }
-        for (TileSource source : visibleSources) {
-            TileView view = tiles.get(source.id());
-            if (!grouped.contains(source.id()) && !views.contains(view)) views.add(view);
-            if (view.nativeView instanceof FolderPreview preview) preview.syncMembers();
-        }
-        if (layout.columns > TileLayout.COLUMNS) {
-            applyLayout(reflowLandscape());
-            return;
-        }
-        views.sort(java.util.Comparator.comparing(view -> view.cell == null));
-        List<TileLayout.Span> sizes = new ArrayList<>(views.size());
-        List<TileLayout.Position> positions = new ArrayList<>(views.size());
-        for (TileView view : views) {
-            sizes.add(view.cell == null ? savedSize(view.source) : view.cell.span());
-            positions.add(view.cell == null ? preferences.position(view.source.id()) : view.cell.position());
-        }
-        List<TileLayout.Cell> restored = layout.restore(sizes, positions);
-        for (int i = 0; i < views.size(); i++) views.get(i).cell = restored.get(i);
-        if (views.isEmpty()) occupied.clear();
-        else saveLayout();
-        requestLayout();
-    }
-
-    void setProfile(TileLayout layout) {
-        closeFolder();
-        cancelGesture();
-        lastFullWidthResize = null;
-        this.layout = layout;
-        if (layout.columns > TileLayout.COLUMNS) {
-            applyLayout(reflowLandscape());
-            return;
-        }
-        List<TileLayout.Span> sizes = new ArrayList<>(views.size());
-        List<TileLayout.Position> positions = new ArrayList<>(views.size());
-        for (TileView view : views) {
-            sizes.add(savedSize(view.source));
-            positions.add(preferences.position(view.source.id()));
-            view.manuallyPlaced = preferences.manuallyPlaced(view.source.id());
-        }
-        applyLayout(layout.restore(sizes, positions));
-    }
-
-    private List<TileLayout.Cell> reflowLandscape() {
-        List<TileLayout.Span> sizes = new ArrayList<>(views.size());
-        List<TileLayout.Position> positions = new ArrayList<>(views.size());
-        Set<Integer> controls = new HashSet<>();
-        for (int i = 0; i < views.size(); i++) {
-            TileView view = views.get(i);
-            sizes.add(savedSize(view.source));
-            positions.add(preferences.position(view.source.id()));
-            if (view.source instanceof NativeWidgets.Media || view.source instanceof NativeWidgets.Slider) {
-                controls.add(i);
-            }
-        }
-        return layout.reflowFromPortrait(sizes, positions, controls);
-    }
-
-    private void applyLayout(List<TileLayout.Cell> restored) {
-        occupied.clear();
-        manuallyPlaced.clear();
-        for (int i = 0; i < views.size(); i++) {
-            TileView view = views.get(i);
-            view.cancelMotion();
-            view.cell = restored.get(i);
-            occupied.add(view.cell);
-            if (view.manuallyPlaced) manuallyPlaced.add(view.cell);
-        }
-        requestLayout();
-    }
-
-    private TileLayout.Span savedSize(TileSource source) {
-        TileLayout.Span fallback = source.defaultSize();
-        return source.allowedSize(source instanceof NativePluginTile
-                ? preferences.pluginSize(source.id(), fallback)
-                : preferences.size(source.id(), fallback));
-    }
-
-    void setListening(boolean enabled) {
-        if (listening == enabled) return;
-        listening = enabled;
-        if (!enabled) {
-            closeFolder();
-            cancelGesture();
-        }
-        for (TileView view : tiles.values()) {
-            if (enabled) view.start(); else view.stop();
-        }
-    }
-
-    void setEditing(boolean enabled) {
-        if (editing == enabled) return;
-        cancelFolderFlight();
-        closeFolder();
-        cancelGesture();
-        editing = enabled;
-        for (TileView view : tiles.values()) {
-            if (!enabled) view.cancelMotion();
-            view.updateAccessibility();
-            view.grip.setVisibility(enabled && view.source.resizeSizes().size() > 1 ? VISIBLE : INVISIBLE);
-            view.removeHandle.setVisibility(enabled && view.source.removable() ? VISIBLE : GONE);
-            view.material.invalidate();
-            view.caption.invalidate();
-            view.invalidate();
-        }
-        requestLayout();
-        invalidate();
-    }
-
-    void setLocked(boolean locked) {
-        if (this.locked == locked) return;
-        this.locked = locked;
-        cancelPendingInputEvents();
-        if (locked) {
-            closeFolder();
-            cancelGesture();
-        }
-        for (TileView view : views) view.updateAccessibility();
-    }
-
-    boolean hasTiles() {
-        return !views.isEmpty();
-    }
-
-    View dialogAnchor(String spec) {
-        TileView tile = tiles.get(spec);
-        if (tile != null && !tile.isShown()) {
-            for (TileView view : views) {
-                if (view.nativeView instanceof FolderPreview preview && preview.isShown()) {
-                    View anchor = preview.quickAnchor(spec);
-                    if (anchor != null && anchor.getGlobalVisibleRect(new Rect())) return anchor;
-                }
-            }
-        }
-        if (tile == null || !(tile.source instanceof NativeTile nativeTile) || tile.nativeView == null
-                || !tile.isShown() || !tile.isAttachedToWindow()) return null;
-        View anchor = nativeTile.dialogAnchor(tile.nativeView);
-        return anchor != null && anchor.getGlobalVisibleRect(new Rect()) ? anchor : null;
-    }
-
-    void dispose() {
-        setListening(false);
-        for (TileView view : tiles.values()) {
-            view.cancelMotion();
-            view.pageContent.animate().cancel();
-            view.releaseNativeView();
-            // ColorOS can hold the native animation target until its next swipe.
-            view.verticalContent.removeAllViews();
-            view.pageContent.removeView(view.verticalContent);
-        }
-    }
-
-    void setTileNames(boolean show) {
-        if (tileNames == show) return;
-        tileNames = show;
-        for (TileView view : views) view.updateTileName();
-        requestLayout();
-    }
-
-    void setAppearance(PanelSettings.Appearance next) {
-        if (appearance.equals(next)) return;
-        appearance = next;
-        for (TileView view : views) {
-            if (view.nativeView instanceof FolderPreview preview) {
-                preview.applyAppearance();
-                preview.requestLayout();
-            }
-            view.requestLayout();
-            view.material.invalidate();
-            view.caption.invalidate();
-        }
-        if (openFolder != null) openFolder.drawProgress(openFolder.progress);
-        requestLayout();
-    }
-
-    void refreshPluginHosts(boolean mounted, boolean stockEditing) {
-        for (TileView view : views) {
-            if (view.source instanceof NativePluginTile plugin) {
-                plugin.refresh(view.nativeView, mounted, stockEditing);
-            }
-        }
-    }
-
-    private float configuredRadius(TileLayout.Span span, int width, int height) {
-        float fraction = appearance.radiusFraction(span);
-        return fraction < 0 ? -1 : Math.min(width, height) * .5f * fraction;
-    }
-
-    @Override protected void onMeasure(int widthSpec, int heightSpec) {
-        int width = MeasureSpec.getSize(widthSpec);
-        int height = MeasureSpec.getSize(heightSpec);
-        int viewport = getParent() instanceof Pager pager ? pager.viewportHeight() : height;
-        int panelWidth = getParent() instanceof Pager pager ? pager.panelWidth() : width;
-        // Cover the full distance a trailing row can move into either outside gutter.
-        int pageGap = (int) Math.ceil(Pager.maximumPageLag(width)) + Math.max(0, panelWidth - width) + dp(4);
-        pageStep = Math.max(1, width + pageGap);
-        int sideSpace = layout.columns > TileLayout.COLUMNS ? dp(64) : 0;
-        int across = (width - sideSpace - getPaddingLeft() - getPaddingRight()
-                - gap * (layout.columns - 1)) / layout.columns;
-        int available = viewport - getPaddingTop() - getPaddingBottom() - Pager.indicatorSpace(this);
-        int down = (available - gap * (layout.rowsPerPage - 1)) / layout.rowsPerPage;
-        unit = Math.max(1, Math.min(across, down));
-        gridLeft = (width - spanPixels(layout.columns)) / 2;
-        int rows = 0;
-        Arrays.fill(joinedRows, false);
-        for (int i = 0; i < views.size(); i++) {
-            TileView view = views.get(i);
-            TileLayout.Cell cell = previewLayout == null ? view.cell : previewLayout.get(i);
-            int x = cellLeft(cell);
-            int y = cellTop(cell);
-            int w = spanPixels(cell.span().columns());
-            int h = spanPixels(cell.span().rows());
-            if (showsTileName(view, cell.span())) {
-                // Reserve space beneath this button without changing row pitch or spanning tiles.
-                int inset = compactLabelInset();
-                x += inset / 2;
-                w -= inset;
-                h += compactLabelExtension();
-            }
-            view.destination.set(x, y, x + w, y + h);
-            if (view != gesture) {
-                view.syncRenderer(cell.span());
-                view.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
-            }
-            rows = Math.max(rows, cell.row() + cell.span().rows());
-            if (cell.span().rows() == 2) joinedRows[cell.row()] = true;
-        }
-        contentRows = rows;
-        int savedRows = Math.max(rows, TileLayout.bottomRow(occupied));
-        int visibleRows = editing ? Math.min(TileLayout.MAX_SAVED_ROWS, savedRows + 1) : savedRows;
-        pageCount = Math.max(1, (visibleRows + layout.rowsPerPage - 1) / layout.rowsPerPage);
-        setMeasuredDimension(pageOffset(pageCount - 1) + width, height);
-    }
-
-    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-        for (TileView view : views) {
-            if (view != gesture && view != folderFlight) view.place(view.destination, animateLayout);
-        }
-        animateLayout = false;
-    }
-
-    private void saveLayout() {
-        Map<String, TileLayout.Cell> saved = new LinkedHashMap<>();
-        Set<String> manual = new HashSet<>();
-        occupied.clear();
-        manuallyPlaced.clear();
-        for (TileView view : views) {
-            occupied.add(view.cell);
-            String id = view.source.id();
-            saved.put(id, view.cell);
-            if (view.manuallyPlaced) {
-                manuallyPlaced.add(view.cell);
-                manual.add(id);
-            }
-        }
-        preferences.saveLayout(saved, manual);
-    }
-
-    private int pitch() { return unit + gap; }
-    private int pageOffset(int page) { return page * pageStep; }
-    private int cellLeft(TileLayout.Cell cell) { return pageOffset(layout.page(cell)) + gridLeft + cell.column() * pitch(); }
-    private int cellTop(TileLayout.Cell cell) { return getPaddingTop() + layout.pageRow(cell) * pitch(); }
-    private int spanPixels(int span) { return span * pitch() - gap; }
-    private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private int stockResource(String name, String type) {
-        return getResources().getIdentifier(name, type, "com.android.systemui");
-    }
-
-    private int stockDimension(String name, int fallbackDp) {
-        int id = stockResource(name, "dimen");
-        return id == 0 ? dp(fallbackDp) : getResources().getDimensionPixelSize(id);
-    }
-
-    private record LabelMetrics(int textSize, int lineHeight) {}
-
-    private LabelMetrics stockLabelMetrics(ClassLoader loader) {
+    private boolean readTileNamePreference() {
+        int value = -1;
         try {
-            Class<?> config = loader.loadClass("com.oplus.systemui.plugins.qs.customize.view.tile.TextSizeConfig");
-            Object instance = config.getMethod("getInstance", Context.class).invoke(null, getContext());
-            Object oneByOne = config.getMethod("getOneXOneConfig").invoke(instance);
-            int size = ((Number) oneByOne.getClass().getMethod("getTextSize").invoke(oneByOne)).intValue();
-            int lineHeight = ((Number) oneByOne.getClass().getMethod("getTextLineHeight").invoke(oneByOne)).intValue();
-            if (size > 0 && lineHeight > 0) return new LabelMetrics(size, lineHeight);
+            Class<?> system = Class.forName("android.provider.Settings$System");
+            Object resolver = getContext().getContentResolver();
+            value = (int) system.getMethod("getIntForUser", android.content.ContentResolver.class,
+                            String.class, int.class, int.class)
+                    .invoke(null, resolver, "qs_tile_label_visibility", -1, -2);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-            android.util.Log.d(ControlCentreModule.TAG, "Stock label metrics unavailable", unavailable);
+            android.util.Log.d(ControlCentreModule.TAG, "Unable to read tile label visibility", unavailable);
         }
-        return new LabelMetrics(stockDimension("qs_one_x_one_label_text_size", 10),
-                stockDimension("qs_one_x_one_label_line_height", 12));
+        return value != 0;
     }
 
-    private boolean showsTileName(TileView view, TileLayout.Span span) {
-        return tileNames && !view.inFolderPanel && view.source instanceof NativeTile
-                && TileLayout.Span.SMALL.equals(span);
+    private boolean isCompactNameStyle() {
+        try {
+            Class<?> system = Class.forName("android.provider.Settings$System");
+            Object resolver = getContext().getContentResolver();
+            return (int) system.getMethod("getIntForUser", android.content.ContentResolver.class,
+                            String.class, int.class, int.class)
+                    .invoke(null, resolver, "qs_tile_label_style", 1, -2) == 0;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            android.util.Log.d(ControlCentreModule.TAG, "Unable to read tile label style", unavailable);
+            return false;
+        }
     }
 
-    private int compactLabelInset() {
-        return Math.min(unit / 4, Math.max(0, tileNameTop + tileNameLineHeight + dp(2) - gap));
+    private float tileNameFontScale() {
+        int mode = 1;
+        try {
+            Class<?> system = Class.forName("android.provider.Settings$System");
+            Object resolver = getContext().getContentResolver();
+            mode = (int) system.getMethod("getIntForUser", android.content.ContentResolver.class,
+                            String.class, int.class, int.class)
+                    .invoke(null, resolver, "qs_tile_label_font_scale_mode", 1, -2);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            android.util.Log.d(ControlCentreModule.TAG, "Unable to read tile label font scale", unavailable);
+        }
+        return mode == 0 ? .88f : mode == 2 ? 1.12f : 1f;
     }
 
-    private int compactLabelExtension() {
-        return tileNameTop + tileNameLineHeight - compactLabelInset();
+    private int stockDimension(String name, int defaultDp) {
+        var resources = getResources();
+        int id = resources.getIdentifier(name, "dimen", "com.android.systemui");
+        return id == 0 ? dp(defaultDp) : resources.getDimensionPixelSize(id);
     }
 
-    private int resizePixels(TileView view, TileLayout.Span span, int cells) {
-        return spanPixels(cells) - (showsTileName(view, span) ? compactLabelInset() : 0);
-    }
-
-    private record StockLabelApi(Constructor<?> constructor, Method textView, Method updateColor, Method colorState) {
-        static StockLabelApi resolve(ClassLoader loader) {
+    private ColorStateList resolveStockTileNameColors() {
+        var resources = getResources();
+        int id = resources.getIdentifier("qs_tile_label_color", "color", "com.android.systemui");
+        if (id != 0) {
             try {
-                Class<?> label = loader.loadClass("com.oplus.systemui.plugins.qs.customize.view.tile.QsLabelView");
-                Class<?> colors = loader.loadClass("com.oplus.systemui.qs.base.util.QsColorUtil");
-                return new StockLabelApi(label.getConstructor(Context.class), label.getMethod("getTextView"),
-                        label.getMethod("updateColor", int.class, boolean.class, boolean.class),
-                        colors.getMethod("getQsColorState"));
+                return resources.getColorStateList(id, getContext().getTheme());
+            } catch (Resources.NotFoundException ignored) {
+                // Fall back to a single theme color below.
+            }
+        }
+        return null;
+    }
+
+    private int resolveStockTileNameColor() {
+        var resources = getResources();
+        int id = resources.getIdentifier("qs_tile_label_color", "color", "com.android.systemui");
+        if (id != 0) {
+            try {
+                return resources.getColor(id, getContext().getTheme());
+            } catch (Resources.NotFoundException ignored) {
+                // Fall back to the white control centre caption color below.
+            }
+        }
+        return 0xe6ffffff;
+    }
+
+    private record LabelView(View host, TextView text, boolean nativeColor) {}
+
+    private LabelView createTileName(boolean applyStockStyle) {
+        if (applyStockStyle && stockLabelApi != null) {
+            try {
+                View host = (View) stockLabelApi.constructor().newInstance(getContext());
+                TextView text = (TextView) stockLabelApi.textView().invoke(host);
+                if (text != null) return new LabelView(host, text, true);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                android.util.Log.d(ControlCentreModule.TAG, "Stock tile label view unavailable", unavailable);
+            }
+        }
+        TextView view = new TextView(getContext());
+        if (applyStockStyle) {
+            if (stockTileNameColors != null) view.setTextColor(stockTileNameColors);
+            else view.setTextColor(stockTileNameColor);
+            view.setTypeface(LABEL_FONT);
+        }
+        return new LabelView(view, view, false);
+    }
+
+    private int resolveTileNameLineHeight() {
+        TextPaint probe = new TextPaint();
+        probe.setTextSize(tileNameTextSize);
+        probe.setTypeface(LABEL_FONT);
+        return Math.max(dp(13), probe.getFontMetricsInt(null));
+    }
+
+    private record StockLabelApi(Constructor<?> constructor, Method textView, Method colorState, Method updateColor) {
+        static StockLabelApi resolve() {
+            try {
+                ClassLoader loader = TileGrid.class.getClassLoader();
+                Class<?> labelView = loader.loadClass("com.oplus.systemui.qs.base.widget.QsTileLabelView");
+                Class<?> textView = loader.loadClass("com.oplus.systemui.qs.base.widget.QsTileLabelTextView");
+                Method getTextView = null;
+                for (Method method : labelView.getMethods()) {
+                    if (method.getParameterCount() == 0 && textView.isAssignableFrom(method.getReturnType())) {
+                        getTextView = method;
+                        break;
+                    }
+                }
+                if (getTextView == null) return null;
+                Class<?> baseLabel = loader.loadClass("com.oplus.systemui.qs.base.widget.QsBaseTileLabelView");
+                Method colorState = baseLabel.getMethod("getThemeColorState");
+                Method updateColor = baseLabel.getMethod("updateTextColorByTheme", int.class, boolean.class, boolean.class);
+                return new StockLabelApi(labelView.getConstructor(Context.class), getTextView, colorState, updateColor);
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 return null;
             }
         }
     }
 
-    private record LabelView(View host, TextView text, boolean nativeColor) {}
-
-    private LabelView createTileName(boolean useStock) {
-        if (useStock && stockLabelApi != null) {
-            try {
-                View host = (View) stockLabelApi.constructor().newInstance(getContext());
-                TextView text = (TextView) stockLabelApi.textView().invoke(host);
-                return new LabelView(host, text, true);
-            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-                android.util.Log.d(ControlCentreModule.TAG, "Stock tile label unavailable", unavailable);
-            }
-        }
-        TextView text = useStock ? makeTileName() : new TextView(getContext());
-        return new LabelView(text, text, false);
+    private boolean showsTileName(TileView view, TileLayout.Span span) {
+        return showTileNames && view.source instanceof NativeTile
+                && (span == null || span.equals(TileLayout.Span.SMALL));
     }
 
-    private TextView makeTileName() {
-        if (stockTileLabelLayout != 0 && stockTileLabelId != 0) {
-            try {
-                View labelLayout = LayoutInflater.from(getContext()).inflate(stockTileLabelLayout, this, false);
-                TextView name = labelLayout.findViewById(stockTileLabelId);
-                if (name != null && name.getParent() instanceof ViewGroup parent) {
-                    parent.removeView(name);
-                    return name;
-                }
-            } catch (RuntimeException ignored) {
-                // Some SystemUI variants replace the stock label layout.
-            }
-        }
-        TextView name = new TextView(getContext());
-        int appearance = stockResource("couiTextAppearanceTag", "style");
-        if (appearance != 0) name.setTextAppearance(appearance);
-        name.setTextColor(0xfff5f5f5);
-        return name;
+    private int compactLabelExtension() {
+        return showTileNames ? tileNameTop + tileNameLineHeight : 0;
     }
-    private float sp(float value) { return value * getResources().getDisplayMetrics().scaledDensity; }
 
-    PanelAnimation.SwipeTargets horizontalTargets(int page, Predicate<String> inLowerPanel) {
-        List<TileView> visible = new ArrayList<>();
+    int extraVerticalSpace() {
+        int rows = Math.max(1, Math.min(contentRows, layout.rowsPerPage));
+        return Math.max(0, rows - 1) * rowStepOffset + compactLabelExtension();
+    }
+
+    void setEditing(boolean value) {
+        if (editing == value) return;
+        editing = value;
+        if (!editing) {
+            lastFullWidthResize = null;
+            cancelGesture();
+        }
         for (TileView view : views) {
-            if (layout.page(view.cell) == page && view.isAttachedToWindow()
-                    && view.getWidth() > 0 && view.getHeight() > 0
-                    && view.getVisibility() == VISIBLE) visible.add(view);
+            view.removeHandle.setVisibility(editing && view.source.removable() ? VISIBLE : GONE);
+            view.grip.setVisibility(editing && view.source.resizeSizes().size() > 1 ? VISIBLE : INVISIBLE);
+            view.updateAccessibility();
         }
-        visible.sort(Comparator.comparingInt(TileView::getTop).thenComparingInt(TileView::getLeft));
-        List<View> all = new ArrayList<>(visible.size());
-        List<View> trailing = new ArrayList<>();
-        for (TileView view : visible) {
-            all.add(view.verticalContent);
-            if (inLowerPanel.test(view.source.id())) trailing.add(view.verticalContent);
-        }
-        return new PanelAnimation.SwipeTargets(all, trailing);
+        if (openFolder != null) reopenFolder();
+        invalidate();
+        onEditChanged.run();
     }
 
-    void resetHorizontalTargets() {
-        for (TileView view : views) view.verticalContent.setTranslationX(0);
+    void applyAppearance(TileAppearance updated) {
+        if (updated == null || appearance.equals(updated)) return;
+        appearance = updated;
+        for (TileView view : views) {
+            if (view.nativeView != null) view.requestLayout();
+            else view.caption.invalidate();
+            view.material.invalidate();
+        }
+        if (openFolder != null) {
+            for (TileView member : openFolder.members) {
+                member.requestLayout();
+                member.material.invalidate();
+                member.caption.invalidate();
+            }
+            openFolder.drawProgress(openFolder.progress);
+        }
+        requestLayout();
+        invalidate();
+    }
+
+    private float configuredRadius(TileLayout.Span span, int width, int height) {
+        if (span == null) return -1;
+        float fraction = appearance.radiusFraction(span);
+        if (fraction < 0) return -1;
+        return Math.min(width, height) * .5f * fraction;
+    }
+
+    boolean isEditing() {
+        return editing;
+    }
+
+    boolean isFolderOpen() {
+        return openFolder != null;
+    }
+
+    void closeFolder() {
+        if (openFolder != null) openFolder.dismiss();
+    }
+
+    void resetTransientState() {
+        if (openFolder != null) {
+            openFolder.reset();
+            removeView(openFolder);
+            openFolder = null;
+        }
+        pendingFolderCreation = null;
+        cancelFolderFlight();
+    }
+
+    void showFolder(TileView folder) {
+        if (folder == null || !(folder.source instanceof FolderSource)) return;
+        if (openFolder != null) {
+            if (openFolder.folder == folder) return;
+            openFolder.reset();
+            removeView(openFolder);
+            openFolder = null;
+        }
+        List<TileView> members = folderMembers(folder.source.id());
+        if (members.size() < 2) return;
+        openFolder = new FolderOverlay(folder, members, editing);
+        addView(openFolder, new FrameLayout.LayoutParams(-1, -1));
+        openFolder.bringToFront();
+    }
+
+    private void reopenFolder() {
+        if (openFolder == null) return;
+        TileView folder = openFolder.folder;
+        float progress = openFolder.progress;
+        openFolder.reset();
+        removeView(openFolder);
+        openFolder = null;
+        List<TileView> members = folderMembers(folder.source.id());
+        if (members.size() < 2) return;
+        openFolder = new FolderOverlay(folder, members, editing);
+        openFolder.progress = progress;
+        addView(openFolder, new FrameLayout.LayoutParams(-1, -1));
+        openFolder.bringToFront();
+    }
+
+    void setGridShape(int columns, int rowsPerPage) {
+        if (layout.columns == columns && layout.rowsPerPage == rowsPerPage) return;
+        lastFullWidthResize = null;
+        cancelGesture();
+        resetTransientState();
+        layout = TileLayout.forColumns(columns, rowsPerPage);
+        applySavedCells();
+        requestLayout();
+        invalidate();
+    }
+
+    void setDeviceLocked(boolean value) {
+        if (locked == value) return;
+        locked = value;
+        if (locked) closeFolder();
+        for (TileView view : views) view.updateAccessibility();
+    }
+
+    void setNativePluginHost(boolean mounted) {
+        for (TileView view : views) {
+            if (view.source instanceof NativePluginTile plugin && view.nativeView != null) {
+                plugin.refresh(view.nativeView, mounted, editing);
+            }
+        }
+    }
+
+    List<TileView> folderMembers(String id) {
+        List<String> ids = folders.get(id);
+        if (ids == null) return List.of();
+        List<TileView> members = new ArrayList<>(ids.size());
+        for (String memberId : ids) {
+            TileView view = tiles.get(memberId);
+            if (view != null) members.add(view);
+        }
+        return members;
+    }
+
+    View folderDialogAnchor(String spec) {
+        for (var entry : folders.entrySet()) {
+            if (!entry.getValue().contains(spec)) continue;
+            if (openFolder != null && openFolder.folder.source.id().equals(entry.getKey())) {
+                for (TileView member : openFolder.members) {
+                    if (member.source.id().equals(spec)) {
+                        return ((NativeTile) member.source).dialogAnchor(member.nativeView);
+                    }
+                }
+            }
+            TileView folder = tiles.get(entry.getKey());
+            if (folder != null && folder.nativeView instanceof FolderPreview preview) {
+                View anchor = preview.quickAnchor(spec);
+                if (anchor != null) return anchor;
+            }
+        }
+        return null;
+    }
+
+    void submit(List<TileSource> incoming) {
+        installedSources.clear();
+        installedSources.addAll(incoming);
+        submitGrid(incoming);
+    }
+
+    private void submitGrid(List<TileSource> incoming) {
+        if (openFolder != null) {
+            if (!openFolder.keepsMembers(incoming)) resetTransientState();
+            else return;
+        }
+        cancelFolderFlight();
+        lastFullWidthResize = null;
+        cancelGesture();
+        Map<String, List<String>> savedFolders = preferences.folders();
+        folders.clear();
+        Map<String, TileSource> valid = new LinkedHashMap<>();
+        for (TileSource source : incoming) {
+            if (source instanceof NativeTile) valid.put(source.id(), source);
+        }
+        for (var entry : savedFolders.entrySet()) {
+            if (!entry.getKey().startsWith(FOLDER_PREFIX)) continue;
+            List<String> members = new ArrayList<>();
+            for (String member : entry.getValue()) {
+                if (valid.containsKey(member) && folders.values().stream().noneMatch(list -> list.contains(member))) {
+                    members.add(member);
+                }
+            }
+            if (members.size() >= 2) folders.put(entry.getKey(), members);
+        }
+        if (!folders.equals(savedFolders)) preferences.saveFolders(folders);
+
+        List<TileSource> active = new ArrayList<>(incoming.size() + folders.size());
+        active.addAll(incoming);
+        for (String id : folders.keySet()) active.add(new FolderSource(id));
+
+        Map<String, TileView> previous = new HashMap<>(tiles);
+        tiles.clear();
+        sources.clear();
+        views.clear();
+        for (TileSource source : active) {
+            String id = source.id();
+            sources.put(id, source);
+            TileView view = previous.remove(id);
+            if (view != null && view.source != source) {
+                view.stop();
+                view.releaseNativeView();
+                removeView(view);
+                view = null;
+            }
+            if (view == null) {
+                view = new TileView(source);
+                addView(view);
+            }
+            tiles.put(id, view);
+            view.start();
+        }
+        for (TileView old : previous.values()) {
+            old.stop();
+            old.releaseNativeView();
+            removeView(old);
+        }
+
+        for (TileSource source : active) {
+            String id = source.id();
+            TileView view = tiles.get(id);
+            if (isFolderMember(id)) {
+                view.setVisibility(GONE);
+                view.releaseNativeView();
+            } else {
+                view.setVisibility(VISIBLE);
+                views.add(view);
+            }
+        }
+
+        applySavedCells();
+        for (TileView view : views) {
+            if (view.nativeView instanceof FolderPreview preview) preview.syncMembers();
+        }
+        requestLayout();
+        invalidate();
+    }
+
+    private boolean isFolderMember(String id) {
+        return folders.values().stream().anyMatch(list -> list.contains(id));
+    }
+
+    private void applySavedCells() {
+        occupied.clear();
+        manuallyPlaced.clear();
+        List<TileView> unplaced = new ArrayList<>();
+        for (TileView view : views) {
+            TileLayout.Cell saved = preferences.cell(view.source.id(), layout.columns);
+            if (saved == null && view.source instanceof NativePluginTile) {
+                TileLayout.Span size = view.source.allowedSize(preferences.pluginSize(view.source.id()));
+                if (!size.equals(view.source.defaultSize())) {
+                    saved = new TileLayout.Cell(new TileLayout.Position(0, 0), size);
+                }
+            }
+            if (saved != null) {
+                TileLayout.Cell resolved = new TileLayout.Cell(saved.position(), view.source.allowedSize(saved.span()));
+                if (fits(view, resolved.span()) && layout.isFree(resolved, occupied, null)) {
+                    view.cell = resolved;
+                    occupied.add(resolved);
+                    manuallyPlaced.add(view.manuallyPlaced);
+                    continue;
+                }
+            }
+            unplaced.add(view);
+        }
+        for (TileView view : unplaced) {
+            TileLayout.Cell saved = preferences.cell(view.source.id(), layout.columns);
+            TileLayout.Span size = view.source.allowedSize(saved != null ? saved.span()
+                    : view.source instanceof NativePluginTile ? preferences.pluginSize(view.source.id())
+                    : view.source.defaultSize());
+            if (!fits(view, size)) size = TileLayout.Span.SMALL;
+            view.cell = layout.firstFree(size, occupied);
+            occupied.add(view.cell);
+            manuallyPlaced.add(view.manuallyPlaced);
+        }
+        saveLayout();
+    }
+
+    private void saveLayout() {
+        List<String> ids = new ArrayList<>(views.size());
+        List<TileLayout.Cell> cells = new ArrayList<>(views.size());
+        List<Boolean> placed = new ArrayList<>(views.size());
+        occupied.clear();
+        manuallyPlaced.clear();
+        for (TileView view : views) {
+            ids.add(view.source.id());
+            cells.add(view.cell);
+            placed.add(view.manuallyPlaced);
+            occupied.add(view.cell);
+            manuallyPlaced.add(view.manuallyPlaced);
+        }
+        preferences.save(ids, cells, placed, layout.columns);
+    }
+
+    void stopAll() {
+        resetTransientState();
+        for (TileView view : tiles.values()) {
+            view.stop();
+            view.releaseNativeView();
+        }
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        resetTransientState();
+        super.onDetachedFromWindow();
+    }
+
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        int viewportWidth = MeasureSpec.getSize(widthSpec);
+        gap = stockDimension("qs_tile_margin_horizontal", 18);
+        int horizontalInset = getPaddingLeft() + getPaddingRight();
+        int availableWidth = Math.max(dp(200), viewportWidth - horizontalInset);
+        unit = Math.max(dp(56), (availableWidth - gap * (layout.columns - 1)) / layout.columns);
+        int usedWidth = unit * layout.columns + gap * (layout.columns - 1);
+        gridLeft = getPaddingLeft() + Math.max(0, (availableWidth - usedWidth) / 2);
+        pageStep = Math.max(1, viewportWidth);
+        List<TileLayout.Cell> cells = previewLayout == null ? occupied : previewLayout;
+        int maxRow = layout.rowsPerPage;
+        for (TileLayout.Cell cell : cells) maxRow = Math.max(maxRow, cell.bottom() + 1);
+        if (dropCell != null) maxRow = Math.max(maxRow, dropCell.bottom() + 1);
+        contentRows = maxRow;
+        joinedRows = new boolean[Math.max(0, contentRows - 1)];
+        for (TileLayout.Cell cell : cells) {
+            for (int row = cell.row(); row < cell.bottom() && row < joinedRows.length; row++) {
+                joinedRows[row] = true;
+            }
+        }
+        pageCount = Math.max(1, (maxRow + layout.rowsPerPage - 1) / layout.rowsPerPage);
+        int height = getPaddingTop() + getPaddingBottom()
+                + layout.rowsPerPage * unit + (layout.rowsPerPage - 1) * gap
+                + extraVerticalSpace();
+        setMeasuredDimension(pageStep * pageCount, Math.max(height, MeasureSpec.getSize(heightSpec)));
+        for (int i = 0; i < views.size(); i++) {
+            TileView view = views.get(i);
+            TileLayout.Cell cell = cells.get(i);
+            int width = spanPixels(cell.span().columns());
+            int tileHeight = spanPixels(cell.span().rows())
+                    + (showsTileName(view, cell.span()) ? compactLabelExtension() : 0);
+            if (view == gesture && resizing) {
+                width = Math.round(resizeWidth);
+                tileHeight = Math.round(resizeHeight);
+            }
+            view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(tileHeight, MeasureSpec.EXACTLY));
+        }
+        if (openFolder != null) {
+            openFolder.measure(MeasureSpec.makeMeasureSpec(pageStep, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY));
+        }
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        List<TileLayout.Cell> cells = previewLayout == null ? occupied : previewLayout;
+        for (int i = 0; i < views.size(); i++) {
+            TileView view = views.get(i);
+            TileLayout.Cell cell = cells.get(i);
+            if (view == gesture && resizing) {
+                view.layoutAt(cellLeft(cell), cellTop(cell),
+                        cellLeft(cell) + resizeWidth, cellTop(cell) + resizeHeight);
+                continue;
+            }
+            view.syncRenderer(cell.span());
+            view.destination.set(cellLeft(cell), cellTop(cell), cellRight(cell), cellBottom(view, cell));
+            if (view == gesture && moving) {
+                placeDraggedTile(view, cell);
+                continue;
+            }
+            view.place(view.destination, animateLayout);
+        }
+        animateLayout = false;
+        if (openFolder != null) {
+            int offset = getParent() instanceof Pager pager ? pager.getScrollX() : 0;
+            openFolder.layout(offset, 0, offset + pageStep, getMeasuredHeight());
+        }
+    }
+
+    private float cellLeft(TileLayout.Cell cell) {
+        return pageOffset(cell.row() / layout.rowsPerPage) + gridLeft + cell.col() * pitch();
+    }
+
+    private float cellRight(TileLayout.Cell cell) {
+        return cellLeft(cell) + spanPixels(cell.span().columns());
+    }
+
+    private float cellTop(TileLayout.Cell cell) {
+        int page = cell.row() / layout.rowsPerPage;
+        int pageStart = page * layout.rowsPerPage;
+        int row = cell.row() - pageStart;
+        int rowOffsets = 0;
+        for (int candidate = pageStart; candidate < cell.row() && candidate < joinedRows.length; candidate++) {
+            if (!joinedRows[candidate]) rowOffsets += rowStepOffset;
+        }
+        return getPaddingTop() + row * pitch() + rowOffsets;
+    }
+
+    private float cellBottom(TileView view, TileLayout.Cell cell) {
+        return cellTop(cell) + spanPixels(cell.span().rows())
+                + (showsTileName(view, cell.span()) ? compactLabelExtension() : 0);
+    }
+
+    int pageOffset(int page) {
+        return Math.max(0, Math.min(pageCount - 1, page)) * pageStep;
     }
 
     private void showOnlyNativeSwipePage(int page) {
         if (nativeSwipePage == page) return;
         nativeSwipePage = page;
+        if (page < 0) {
+            for (TileView view : views) {
+                if (view.getVisibility() != VISIBLE) view.setVisibility(VISIBLE);
+            }
+            invalidate();
+            return;
+        }
+        int start = page * layout.rowsPerPage;
+        int end = start + layout.rowsPerPage;
+        for (TileView view : views) {
+            int row = view.cell.row();
+            int visibility = row >= start && row < end ? VISIBLE : INVISIBLE;
+            if (view.getVisibility() != visibility) view.setVisibility(visibility);
+        }
         invalidate();
     }
 
-    @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
-        if ((moving && child == gesture || child == folderFlight) && getParent() instanceof Pager) return false;
-        return (nativeSwipePage < 0 || layout.page(((TileView) child).cell) == nativeSwipePage)
-                && drawTileWithFolderHover(canvas, (TileView) child, drawingTime);
+    private void applyPageLag(float lag) {
+        pageLag = lag;
+        for (int i = 0; i < views.size(); i++) {
+            TileView view = views.get(i);
+            if (view == gesture && moving) continue;
+            view.setTranslationX(lagForRow(view.cell));
+        }
+        invalidate();
     }
 
-    private boolean drawTileWithFolderHover(Canvas canvas, TileView tile, long drawingTime) {
-        TileView target = presentedFolderTarget;
-        boolean dragged = tile == presentedFolderDrag;
-        if (target == null || folderHoverProgress == 0 || (tile != target && !dragged)) {
-            return super.drawChild(canvas, tile, drawingTime);
-        }
-        boolean existing = target.source instanceof FolderSource;
-        if (existing && dragged) return super.drawChild(canvas, tile, drawingTime);
-
-        float progress = folderHoverProgress;
-        float x = tile.getX() + tile.getWidth() / 2f;
-        float y = tile.getY() + tile.material.getHeight() / 2f;
-        float endScale = existing ? 1.08f : dragged ? .77f : .83f;
-        float scale = 1 + (endScale - 1) * progress;
-        int save = canvas.save();
-        if (!existing) {
-            float overlapOffset = unit * .15f;
-            float endX = target.getX() + target.getWidth() / 2f + (dragged ? overlapOffset : -overlapOffset);
-            float endY = target.getY() + target.material.getHeight() / 2f;
-            canvas.translate((endX - x) * progress, (endY - y) * progress);
-        }
-        canvas.scale(scale, scale, x, y);
-        boolean drawn = super.drawChild(canvas, tile, drawingTime);
-        canvas.restoreToCount(save);
-        return drawn;
+    private float lagForRow(TileLayout.Cell cell) {
+        return pageLag * (.86f + .06f * (cell.row() % layout.rowsPerPage));
     }
 
-    private void drawDraggedTile(Canvas canvas, long drawingTime) {
-        if (moving && gesture != null) drawTileWithFolderHover(canvas, gesture, drawingTime);
-        if (folderFlight != null) super.drawChild(canvas, folderFlight, drawingTime);
+    record IndicatorPose(float horizontal, float bottom, float alpha) {}
+
+    IndicatorPose indicatorPose(int page) {
+        float fallbackBottom = getPaddingTop() + layout.rowsPerPage * unit + (layout.rowsPerPage - 1) * gap
+                + extraVerticalSpace();
+        if (views.isEmpty()) return new IndicatorPose(0, fallbackBottom, 1);
+        int start = page * layout.rowsPerPage;
+        int end = start + layout.rowsPerPage;
+        TileView last = null;
+        int lastBottom = -1;
+        for (TileView view : views) {
+            if (view.cell.row() < start || view.cell.row() >= end) continue;
+            if (view.cell.bottom() > lastBottom) {
+                last = view;
+                lastBottom = view.cell.bottom();
+            }
+        }
+        if (last == null) return new IndicatorPose(0, fallbackBottom, 1);
+        float scale = last.verticalContent.getScaleY();
+        float pivot = last.verticalContent.getPivotY();
+        float bottom = last.getTop() + pivot + (last.getHeight() - pivot) * scale
+                + last.verticalContent.getTranslationY();
+        return new IndicatorPose(last.getTranslationX(), bottom, last.verticalContent.getTransitionAlpha());
     }
 
     private void updatePageAccessibility(int page) {
+        int start = page * layout.rowsPerPage;
+        int end = start + layout.rowsPerPage;
         for (TileView view : views) {
-            int importance = layout.page(view.cell) == page
-                    ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS;
-            if (view.getImportantForAccessibility() != importance) view.setImportantForAccessibility(importance);
+            boolean current = view.cell.row() >= start && view.cell.row() < end;
+            view.pageContent.setImportantForAccessibility(current ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            view.updateAccessibility();
         }
     }
 
-    private float pageLag;
-
-    private float lagForRow(TileLayout.Cell cell) {
-        float row = layout.pageRow(cell) / (float) (layout.rowsPerPage - 1);
-        return pageLag * (.35f + .65f * row);
+    private int pitch() {
+        return unit + gap;
     }
 
-    private void applyPageLag(float lag) {
-        boolean repaint = pageLag != lag && editing;
-        pageLag = lag;
-        for (TileView view : views) {
-            view.pageContent.setTranslationX(view == gesture && moving ? 0 : lagForRow(view.cell));
-        }
-        if (repaint) invalidate();
+    private int spanPixels(int span) {
+        return span * unit + (span - 1) * gap;
     }
 
-    private record IndicatorPose(float bottom, float alpha, float horizontal) {}
-
-    private IndicatorPose indicatorPose(int page) {
-        TileView bottom = null;
-        for (TileView view : views) {
-            if (layout.page(view.cell) == page && (bottom == null || view.getBottom() > bottom.getBottom())) bottom = view;
-        }
-        if (bottom == null) {
-            return new IndicatorPose(getPaddingTop() + spanPixels(layout.rowsPerPage), 1, 0);
-        }
-        View row = bottom.verticalContent;
-        float edge = bottom.getBottom() + bottom.getTranslationY() + row.getTranslationY()
-                + (row.getScaleY() - 1) * (row.getHeight() - row.getPivotY());
-        return new IndicatorPose(edge, row.getTransitionAlpha(), row.getTranslationX());
+    private boolean fits(TileView view, TileLayout.Span span) {
+        return span.columns() <= layout.columns && span.rows() <= layout.rowsPerPage
+                && view.source.resizeSizes().contains(span);
     }
 
-    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-        if (event.getActionMasked() != MotionEvent.ACTION_DOWN) return gesture != null;
-        if (gesture != null) cancelGesture();
-        if (!editing || isDeviceLocked.getAsBoolean()) return false;
-        TileView view = at(event.getX(), event.getY());
-        if (view == null) return false;
-        gesture = view;
-        view.cancelMotion();
-        downX = event.getX();
-        downY = event.getY();
-        lastFingerX = event.getRawX();
-        lastFingerY = event.getRawY();
-        lastFingerTime = lastFingerMotion = event.getEventTime();
-        dragSpeed = 0;
-        pointer = event.getPointerId(0);
-        float x = downX - view.getLeft();
-        float y = downY - view.getTop();
-        resizing = view.grip.hit(x, y);
-        removing = view.source.removable() && Math.hypot(x - dp(10), y - dp(10)) <= dp(15);
-        dragStart.set(view.getLeft(), view.getTop(), view.getRight(), view.getBottom());
-        resizeStart.set(dragStart);
-        resizeStart.bottom = view.getTop() + view.material.getBottom();
-        snap = view.cell.span();
-        lockGesture(true);
-        if (resizing || removing) {
-            view.setTranslationZ(dp(8));
-        }
-        view.invalidate();
-        if (resizing) {
-            view.grip.setDragging(true);
-            view.updateTileName();
-            minWidth = maxWidth = resizePixels(view, snap, snap.columns());
-            minHeight = maxHeight = resizePixels(view, snap, snap.rows());
-            List<float[]> stops = new ArrayList<>();
-            for (TileLayout.Span size : view.source.resizeSizes()) {
-                if (!fits(view, size)) continue;
-                List<TileLayout.Cell> layout = size.equals(snap) ? occupied : resizePlacement(view, size);
-                if (layout == null) continue;
-                int width = resizePixels(view, size, size.columns());
-                int height = resizePixels(view, size, size.rows());
-                minWidth = Math.min(minWidth, width);
-                maxWidth = Math.max(maxWidth, width);
-                minHeight = Math.min(minHeight, height);
-                maxHeight = Math.max(maxHeight, height);
-                resizeChoices.put(size, layout);
-                stops.add(new float[]{width, height});
-            }
-            if (springApi != null) {
-                spring = springApi.begin(resizeStart.width(), resizeStart.height(), stops, resizeOvertravel,
-                        (w, h) -> drawResizeFrame(view, w, h), () -> post(finishResize), event);
-            }
-        }
-        return true;
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
+                getResources().getDisplayMetrics()));
     }
 
-    @Override public boolean onTouchEvent(MotionEvent event) {
-        TileView view = gesture;
-        if (view == null) return false;
-        int action = event.getActionMasked();
-        int index = event.findPointerIndex(pointer);
-        if (action == MotionEvent.ACTION_CANCEL && resizing && resizeMoved && !settling) {
-            snap = view.cell.span();
-            resizeTargetLayout = null;
-            setPreview(null);
-            if (settleResize(event)) return true;
-        }
-        if (isDeviceLocked.getAsBoolean() || action == MotionEvent.ACTION_CANCEL || index == -1
-                || (action == MotionEvent.ACTION_POINTER_UP
-                && event.getPointerId(event.getActionIndex()) == pointer)) {
-            cancelGesture();
-            return true;
-        }
-        if (action == MotionEvent.ACTION_POINTER_DOWN && moving && pagePointer == -1) {
-            int added = event.getActionIndex();
-            pagePointer = event.getPointerId(added);
-            pageFingerX = event.getRawX(added);
-            pageFingerY = event.getRawY(added);
-            secondFingerPaged = false;
-            removeCallbacks(turnDragPage);
-            dragPageDirection = 0;
-            return true;
-        }
-        if (action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == pagePointer) {
-            pagePointer = -1;
-            return true;
-        }
-        float x = event.getX(index), y = event.getY(index);
-        float dx = x - downX, dy = y - downY;
-        boolean dragged = Math.hypot(dx, dy) > touchSlop;
-        if (action == MotionEvent.ACTION_MOVE) {
-            if (!resizing && !removing) updateDragSpeed(event, index);
-            if (resizing) {
-                resizeMoved |= dragged;
-                updateSizeTarget(view, dx, dy);
-                float travelX, travelY;
-                if (view.source instanceof NativePluginTile && minWidth < maxWidth) {
-                    travelX = resistedSize(resizeStart.width() + dx, minWidth, maxWidth) - resizeStart.width();
-                    travelY = 0;
-                } else {
-                    travelX = resistedTravel(dx, resizeStart.width(), resizePixels(view, snap, snap.columns()));
-                    travelY = resistedTravel(dy, resizeStart.height(), resizePixels(view, snap, snap.rows()));
-                }
-                if (spring == null || !spring.follow(event, travelX - dx, travelY - dy)) {
-                    drawDirectResizeFrame(view, travelX, travelY);
-                }
-            } else if (!removing && (moving || dragged)) {
-                if (!moving) {
-                    moving = true;
-                    view.updateTileName();
-                    view.setTranslationZ(dp(8));
-                    view.animateDragScale(1.08f);
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                }
-                dragDx = dx;
-                dragDy = dy;
-                if (getParent() instanceof Pager pager && pager.isSettlingPage()) {
-                    placeDraggedTile(view, null);
-                } else {
-                    moveDragTile(view);
-                }
-                if (pagePointer == -1) scheduleDragPage(x);
-                else swipePageWithSecondFinger(event);
-            }
-        } else if (action == MotionEvent.ACTION_UP) {
-            if (resizing && (dragged || resizeMoved)) {
-                updateSizeTarget(view, dx, dy);
-                TileLayout.Span allowed = view.source.allowedSize(snap);
-                if (!snap.equals(allowed)) {
-                    snap = allowed;
-                    resizeTargetLayout = resizePlacement(view, allowed);
-                    setPreview(null);
-                }
-                if (settleResize(event)) return true;
-            } else if (resizing) {
-                if (view.source instanceof NativePluginTile && resizeChoices.size() == 2) {
-                    for (var choice : resizeChoices.entrySet()) {
-                        if (choice.getKey().equals(view.cell.span())) continue;
-                        snap = choice.getKey();
-                        resizeTargetLayout = choice.getValue();
-                        if (settleResize(event)) return true;
-                        break;
-                    }
-                } else {
-                    cycleSize(view);
-                }
-            } else if (removing && !dragged) {
-                removeGridTile(view);
-            } else if (moving) {
-                if (getParent() instanceof Pager pager) {
-                    dx += pageOffset(pager.currentPage()) - pager.getScrollX();
-                }
-                commitDrop(view, dx, dy);
-            } else if (!dragged && view.source instanceof FolderSource) {
-                showFolder(view);
-            }
-            cancelGesture();
-        }
-        return true;
+    private float sp(int value) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, getResources().getDisplayMetrics());
     }
 
-    private boolean settleResize(MotionEvent event) {
-        settling = true;
-        pointer = -1;
-        if (spring == null || !spring.settle(event, resizePixels(gesture, snap, snap.columns()),
-                resizePixels(gesture, snap, snap.rows()))) {
-            return false;
-        }
-        lockGesture(false);
-        postDelayed(finishResize, 850);
-        return true;
+    private static float clampedProgress(float value) {
+        return Math.max(0, Math.min(1, value));
+    }
+
+    private static float blendProgress(float value) {
+        float t = clampedProgress(value);
+        return t * t * (3 - 2 * t);
+    }
+
+    private boolean isInPagerViewport(float x, float y) {
+        if (!(getParent() instanceof Pager pager)) return true;
+        float viewportX = x - pager.getScrollX();
+        return viewportX >= 0 && viewportX < pager.getWidth() && y >= 0 && y < pager.viewportHeight();
     }
 
     private void lockGesture(boolean lock) {
         if (getParent() instanceof Pager pager) pager.setEditorGestureLocked(lock);
+        else if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(lock);
     }
 
     private TileView at(float x, float y) {
-        for (TileView view : views) {
-            if (view.grip.hit(x - view.getLeft(), y - view.getTop())) return view;
-        }
-        for (TileView view : views) {
-            if (x >= view.getLeft() && x < view.getRight()
-                    && y >= view.getTop() && y < view.getBottom()) return view;
-        }
-        return null;
-    }
-
-    private void updateSizeTarget(TileView view, float dx, float dy) {
-        TileLayout.Span origin = view.cell.span();
-        float columns = origin.columns() + dx / pitch(), rows = origin.rows() + dy / pitch();
-        if (view.source instanceof NativeWidgets.Media) {
-            columns = Math.max(1, Math.min(TileLayout.COLUMNS, columns));
-            rows = Math.max(1, Math.min(2, rows));
-        }
-        TileLayout.Span requested = TileLayout.resizeDetent(snap, resizeChoices.keySet(), columns, rows);
-        if (!requested.equals(snap)) {
-            resizeTargetLayout = requested.equals(origin) ? null : resizeChoices.get(requested);
-            snap = requested;
-            if (requested.equals(view.source.allowedSize(requested))) {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        for (int i = views.size() - 1; i >= 0; i--) {
+            TileView view = views.get(i);
+            if (x >= view.getLeft() && x <= view.getRight() && y >= view.getTop() && y <= view.getBottom()) {
+                return view;
             }
         }
-    }
-
-    private void drawDirectResizeFrame(TileView view, float dx, float dy) {
-        drawResizeFrame(view, resistedSize(resizeStart.width() + dx, minWidth, maxWidth),
-                resistedSize(resizeStart.height() + dy, minHeight, maxHeight));
-    }
-
-    private float resistedTravel(float delta, float originalSize, float detentSize) {
-        float selected = detentSize - originalSize;
-        float stretch = (delta - selected) * .22f;
-        return selected + Math.max(-dp(10), Math.min(dp(10), stretch));
-    }
-
-    private float resistedSize(float size, int min, int max) {
-        float bound = Math.max(min, Math.min(max, size));
-        float excess = size - bound;
-        return bound + resizeOvertravel * excess / (resizeOvertravel + Math.abs(excess));
-    }
-
-    private void drawResizeFrame(TileView view, float width, float height) {
-        if (gesture != view || !Float.isFinite(width) || !Float.isFinite(height)) return;
-        width = Math.max(minWidth - resizeOvertravel, Math.min(maxWidth + resizeOvertravel, width));
-        // The plug-in lays out fixed-height native cards. Vertical spring travel clips their bottom edge.
-        height = view.source instanceof NativePluginTile ? resizeStart.height()
-                : Math.max(minHeight - resizeOvertravel, Math.min(maxHeight + resizeOvertravel, height));
-        float targetWidth = resizePixels(view, snap, snap.columns());
-        float targetHeight = resizePixels(view, snap, snap.rows());
-        boolean vacated = (targetWidth >= resizeStart.width() || width <= targetWidth + gap / 2f)
-                && (targetHeight >= resizeStart.height() || height <= targetHeight + gap / 2f);
-        setPreview(vacated ? resizeTargetLayout : null);
-        float widthProgress = (width - unit) / pitch();
-        float heightProgress = (height - unit) / pitch();
-        float widthPhase = widthProgress <= 1 ? widthProgress : (widthProgress - 1) / 2;
-        float blur = Math.max(transitionPeak(widthPhase), transitionPeak(heightProgress));
-        if (view.source instanceof NativeWidgets.Slider && view.nativeView != null) {
-            view.source.resizeView(view.nativeView, snap);
-        }
-        if (minWidth < maxWidth && view.source instanceof NativePluginTile plugin) {
-            plugin.previewResize(view.nativeView, width, minWidth, maxWidth, view.cell.span());
-        }
-        view.blendResize(widthProgress, heightProgress, Math.round(blur * (dragBlur.length - 1)));
-        moveFrame.set(resizeStart.left, resizeStart.top, resizeStart.left + width, resizeStart.top + height);
-        view.place(moveFrame, false);
-        view.placeActiveBadge();
-    }
-
-    private static float transitionPeak(float progress) {
-        float distance = 1 - 2 * clampedProgress(progress);
-        return 1 - distance * distance;
-    }
-
-    private static float clampedProgress(float progress) {
-        return Math.max(0, Math.min(1, progress));
-    }
-
-    private static float blendProgress(float progress) {
-        float value = clampedProgress(progress);
-        return value * value * (3 - 2 * value);
-    }
-
-    private boolean fits(TileView view, TileLayout.Span size) {
-        return layout.isWithinGrid(view.cell.resize(size));
-    }
-
-    private TileLayout.Cell findDrop(TileView view, float dx, float dy) {
-        int page = getParent() instanceof Pager pager ? pager.currentPage() : layout.page(view.cell);
-        float x = (dragStart.left + dx - pageOffset(page) - gridLeft) / pitch();
-        float y = (dragStart.top + dy - getPaddingTop()) / pitch();
-        int lastColumn = layout.columns - view.cell.span().columns();
-        int lastRow = layout.rowsPerPage - view.cell.span().rows();
-        if (x < -.85f || x > lastColumn + .85f || y < -.75f || y > lastRow + .75f) return null;
-        int column = Math.max(0, Math.min(lastColumn, Math.round(x)));
-        int row = page * layout.rowsPerPage + Math.max(0, Math.min(lastRow, Math.round(y)));
-        TileLayout.Cell candidate = new TileLayout.Cell(new TileLayout.Position(column, row), view.cell.span());
-        return layout.isWithinGrid(candidate) ? candidate : null;
-    }
-
-    private void moveDragTile(TileView view) {
-        boolean folderTargetChanged = updateFolderHover(view);
-        TileLayout.Cell target = dragTarget(view, dragDx, dragDy);
-        placeDraggedTile(view, target);
-        removeCallbacks(settleDragMagnet);
-        if (target != null && dragSpeed > .002f) postOnAnimation(settleDragMagnet);
-        if (!folderTargetChanged && Objects.equals(target, hoverCell)) return;
-        removeCallbacks(previewOccupiedDrop);
-        hoverCell = target;
-        dropCell = null;
-        setPreview(null);
-        if (folderHover == null && target != null && !target.equals(view.cell)
-                && !layout.isFree(target, occupied, view.cell)) {
-            postDelayed(previewOccupiedDrop, DROP_DWELL_MS);
-        }
-        invalidate();
-    }
-
-    private TileLayout.Cell dragTarget(TileView view, float dx, float dy) {
-        TileLayout.Cell target = findDrop(view, dx, dy);
-        return target != null && hoverCell != null && nearDrop(hoverCell, dx, dy, HOVER_KEEP_RADIUS)
-                ? hoverCell : target;
-    }
-
-    private void updateDragSpeed(MotionEvent event, int index) {
-        long elapsed = event.getEventTime() - lastFingerTime;
-        if (elapsed <= 0) return;
-        float x = event.getRawX(index), y = event.getRawY(index);
-        float speed = (float) Math.hypot(x - lastFingerX, y - lastFingerY) / (pitch() * elapsed);
-        if (speed > .0001f) lastFingerMotion = event.getEventTime();
-        dragSpeed += (speed - dragSpeed) * Math.min(1, elapsed / 32f);
-        lastFingerX = x;
-        lastFingerY = y;
-        lastFingerTime = event.getEventTime();
-    }
-
-    private void settleDragMagnet() {
-        if (!moving || gesture == null) return;
-        TileLayout.Cell target = dragTarget(gesture, dragDx, dragDy);
-        if (target == null) return;
-        placeDraggedTile(gesture, target);
-        if (SystemClock.uptimeMillis() - lastFingerMotion < 140) postOnAnimation(settleDragMagnet);
-    }
-
-    private void placeDraggedTile(TileView view, TileLayout.Cell target) {
-        moveFrame.set(dragStart);
-        moveFrame.offset(dragDx, dragDy);
-        if (target != null) {
-            float x = dropLeft(target) - moveFrame.left;
-            float y = cellTop(target) - moveFrame.top;
-            float distance = (float) Math.hypot(x, y) / pitch();
-            float speed = dragSpeed * (1 - clampedProgress((SystemClock.uptimeMillis() - lastFingerMotion - 25) / 100f));
-            float slow = 1 - blendProgress((speed - .0012f) / .0038f);
-            float pull = slow * (1 - blendProgress((distance - .12f) / .43f));
-            moveFrame.offset(x * pull, y * pull);
-        }
-        view.place(moveFrame, false);
-        if (getParent() instanceof Pager pager) pager.invalidate();
-    }
-
-    private void clearDropHover() {
-        removeCallbacks(previewOccupiedDrop);
-        hoverCell = null;
-        clearFolderHover();
-    }
-
-    private boolean nearDrop(TileLayout.Cell target, float dx, float dy, float radius) {
-        float x = dropLeft(target);
-        float y = cellTop(target);
-        return Math.hypot(dragStart.left + dx - x, dragStart.top + dy - y) <= pitch() * radius;
-    }
-
-    private int dropLeft(TileLayout.Cell target) {
-        return cellLeft(target) + (showsTileName(gesture, target.span()) ? compactLabelInset() / 2 : 0);
-    }
-
-    private TileView folderTarget(TileView dragged, float dx, float dy) {
-        if (!(dragged.source instanceof NativeTile) || !dragged.cell.span().equals(TileLayout.Span.SMALL)) return null;
-        float x = dragStart.centerX() + dx, y = dragStart.centerY() + dy;
-        float fingerX = downX + dx, fingerY = downY + dy;
-        if (folderHover != null && folderHover.source instanceof FolderSource
-                && folderMembers(folderHover.source.id()).size() < FOLDER_CAPACITY
-                && containsFolderPoint(folderHover, fingerX, fingerY, -gap / 2f)) return folderHover;
-        for (TileView view : views) {
-            if (view.source instanceof FolderSource && folderMembers(view.source.id()).size() < FOLDER_CAPACITY
-                    && containsFolderPoint(view, fingerX, fingerY, 0)) return view;
-        }
-        for (TileView view : views) {
-            if (view == dragged) continue;
-            if (view.source instanceof FolderSource && folderMembers(view.source.id()).size() < FOLDER_CAPACITY
-                    && containsFolderPoint(view, x, y, 0)) return view;
-            if (view.source instanceof NativeTile && view.cell.span().equals(TileLayout.Span.SMALL)
-                    && containsFolderPoint(view, x, y, unit * .18f)) return view;
-        }
         return null;
     }
 
-    private boolean containsFolderPoint(TileView view, float x, float y, float margin) {
-        int left = cellLeft(view.cell), top = cellTop(view.cell);
-        return x > left + margin && x < left + spanPixels(view.cell.span().columns()) - margin
-                && y > top + margin && y < top + spanPixels(view.cell.span().rows()) - margin;
+    private boolean onHandle(TileView view, float x, float y) {
+        return view.source.resizeSizes().size() > 1
+                && x >= view.getRight() - dp(34) && y >= view.getBottom() - dp(34);
     }
 
-    private boolean updateFolderHover(TileView dragged) {
-        TileView target = folderTarget(dragged, dragDx, dragDy);
-        if (target == folderHover) return false;
-        clearFolderHover();
-        folderHover = target;
-        if (target != null) postDelayed(armFolderDrop, FOLDER_DWELL_MS);
+    private boolean onRemoveHandle(TileView view, float x, float y) {
+        return view.source.removable()
+                && x <= view.getLeft() + dp(24) && y <= view.getTop() + dp(24);
+    }
+
+    private void removeGridTile(TileView view) {
+        if (isFolderMember(view.source.id())) return;
+        remove.accept(view.source.id());
+    }
+
+    @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (openFolder != null) return false;
+        if (isDeviceLocked.getAsBoolean()) return false;
+        if (!editing) {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                TileView tile = at(event.getX(), event.getY());
+                boolean handleLocally = tile != null && tile.usesNativeTouch() && !tile.source.isNativeSlider();
+                if (getParent() instanceof Pager pager) pager.draggableControl = handleLocally;
+                else if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(handleLocally);
+            }
+            return false;
+        }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN -> {
+                if (!isInPagerViewport(event.getX(), event.getY())) return false;
+                cancelGesture();
+                gesture = at(event.getX(), event.getY());
+                if (gesture == null) return false;
+                pointer = event.getPointerId(0);
+                downX = event.getRawX();
+                downY = event.getRawY();
+                if (onRemoveHandle(gesture, event.getX(), event.getY())) {
+                    removing = true;
+                    lockGesture(true);
+                    return true;
+                }
+                if (onHandle(gesture, event.getX(), event.getY())) {
+                    startResize(gesture);
+                    lockGesture(true);
+                    return true;
+                }
+            }
+            case MotionEvent.ACTION_MOVE -> {
+                if (gesture == null || pointer != event.getPointerId(0)) return false;
+                if (Math.hypot(event.getRawX() - downX, event.getRawY() - downY) > touchSlop) {
+                    if (removing) {
+                        removing = false;
+                        gesture = null;
+                        pointer = -1;
+                        return false;
+                    }
+                    startMove(gesture);
+                    lockGesture(true);
+                    return true;
+                }
+            }
+            case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                gesture = null;
+                pointer = -1;
+                removing = false;
+            }
+        }
+        return false;
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (openFolder != null) return false;
+        if (isDeviceLocked.getAsBoolean()) return false;
+        if (!editing) return super.onTouchEvent(event);
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_POINTER_DOWN -> {
+                if (moving && pagePointer == -1) {
+                    int index = event.getActionIndex();
+                    int id = event.getPointerId(index);
+                    if (id != pointer) {
+                        pagePointer = id;
+                        secondFingerPaged = false;
+                        pageFingerX = event.getRawX(index);
+                        pageFingerY = event.getRawY(index);
+                    }
+                }
+            }
+            case MotionEvent.ACTION_POINTER_UP -> {
+                int id = event.getPointerId(event.getActionIndex());
+                if (id == pagePointer) {
+                    pagePointer = -1;
+                    secondFingerPaged = false;
+                } else if (id == pointer && gesture != null) {
+                    finishTouchGesture();
+                }
+            }
+            case MotionEvent.ACTION_MOVE -> {
+                int index = event.findPointerIndex(pointer);
+                if (gesture == null || index < 0) return false;
+                if (moving && pagePointer != -1) swipePageWithSecondFinger(event);
+                if (moving) moveTile(event.getRawX(index) - downX, event.getRawY(index) - downY);
+                if (resizing) resizeTile(event.getRawX(index) - resizeStartX, event.getRawY(index) - resizeStartY);
+            }
+            case MotionEvent.ACTION_UP -> {
+                if (gesture == null) return false;
+                finishTouchGesture();
+            }
+            case MotionEvent.ACTION_CANCEL -> cancelGesture();
+        }
         return true;
     }
 
-    private void armFolderDrop() {
-        if (gesture == null || !moving || folderHover == null
-                || folderTarget(gesture, dragDx, dragDy) != folderHover) return;
-        folderDropArmed = true;
-        setPreview(null);
-        if (presentedFolderTarget != folderHover || presentedFolderDrag != gesture) folderHoverProgress = 0;
-        presentedFolderTarget = folderHover;
-        presentedFolderDrag = gesture;
-        animateFolderHover(1);
+    private void finishTouchGesture() {
+        TileView view = gesture;
+        if (removing) {
+            removeGridTile(view);
+        } else if (resizing && !resizeMoved) {
+            cycleSize(view);
+        } else if (resizing) {
+            settleResize(view);
+            return;
+        } else if (moving) {
+            commitDrop(view, dragDx, dragDy);
+        }
+        cancelGesture();
+    }
+
+    private void startMove(TileView view) {
+        moving = true;
+        dragDx = 0;
+        dragDy = 0;
+        view.cancelMotion();
+        view.setTranslationZ(dp(8));
+        view.animateDragScale(1.06f);
+        view.updateTileName();
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        invalidate();
+    }
+
+    private void startResize(TileView view) {
+        if (spring != null) {
+            spring.close();
+            spring = null;
+        }
+        resizing = true;
+        resizeMoved = false;
+        settling = false;
+        snap = view.cell.span();
+        resizeStartX = downX;
+        resizeStartY = downY;
+        resizeWidth = resizeReferenceWidth = view.getWidth();
+        resizeHeight = resizeReferenceHeight = view.getHeight();
+        resizeTargetLayout = null;
+        resizeChoices.clear();
+        for (TileLayout.Span size : view.source.resizeSizes()) {
+            if (!size.equals(snap) && fits(view, size)) {
+                List<TileLayout.Cell> choice = resizePlacement(view, size);
+                if (choice != null) resizeChoices.put(size, choice);
+            }
+        }
+        view.cancelMotion();
+        view.grip.setDragging(true);
+        view.updateTileName();
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        invalidate();
+    }
+
+    private void moveTile(float dx, float dy) {
+        if (gesture == null) return;
+        dragDx = dx;
+        dragDy = dy;
+        moveDragTile(gesture);
+    }
+
+    private void moveDragTile(TileView view) {
+        placeDraggedTile(view, null);
+        scheduleDragPage(view.getX() + view.getWidth() / 2f);
+        TileView folder = folderTarget(view, dragDx, dragDy);
+        if (folder != null) {
+            removeCallbacks(settleDragMagnet);
+            removeCallbacks(previewOccupiedDrop);
+            hoverCell = null;
+            dropCell = null;
+            setPreview(null);
+            setFolderHover(folder);
+            return;
+        }
+        clearFolderHover();
+        TileLayout.Cell target = dragTarget(view, dragDx, dragDy);
+        if (Objects.equals(target, hoverCell)) return;
+        hoverCell = target;
+        removeCallbacks(settleDragMagnet);
+        removeCallbacks(previewOccupiedDrop);
+        if (target == null || target.equals(view.cell) || layout.isFree(target, occupied, view.cell)) {
+            dropCell = target != null && !target.equals(view.cell) ? target : null;
+            setPreview(null);
+            invalidate();
+        } else {
+            dropCell = null;
+            setPreview(null);
+            invalidate();
+            postDelayed(settleDragMagnet, MAGNET_DELAY_MS);
+        }
+    }
+
+    private void placeDraggedTile(TileView view, TileLayout.Cell cell) {
+        TileLayout.Cell anchor = cell == null ? view.cell : cell;
+        float left = cellLeft(anchor) + dragDx;
+        float top = cellTop(anchor) + dragDy;
+        view.layoutAt(left, top, left + spanPixels(anchor.span().columns()),
+                top + spanPixels(anchor.span().rows()));
+        if (getParent() instanceof Pager pager) pager.invalidate();
+    }
+
+    private void drawDraggedTile(Canvas canvas, long drawingTime) {
+        if (moving && gesture != null && gesture.getParent() == this) {
+            drawChild(canvas, gesture, drawingTime);
+        } else if (folderFlight != null && folderFlight.getParent() == this) {
+            drawChild(canvas, folderFlight, drawingTime);
+        }
+    }
+
+    private TileView folderTarget(TileView dragged, float dx, float dy) {
+        if (!canGroup(dragged.source)) return null;
+        float left = cellLeft(dragged.cell) + dx;
+        float top = cellTop(dragged.cell) + dy;
+        float centerX = left + spanPixels(dragged.cell.span().columns()) / 2f;
+        float centerY = top + spanPixels(dragged.cell.span().rows()) / 2f;
+        int page = (int) Math.floor(Math.max(0, centerX) / pageStep);
+        int startRow = page * layout.rowsPerPage;
+        for (TileView view : views) {
+            if (view == dragged || !canReceiveFolderTile(view)) continue;
+            if (view.cell.row() < startRow || view.cell.row() >= startRow + layout.rowsPerPage) continue;
+            float tileLeft = cellLeft(view.cell);
+            float tileTop = cellTop(view.cell);
+            float tileRight = cellRight(view.cell);
+            float tileBottom = cellBottom(view, view.cell);
+            if (centerX >= tileLeft && centerX <= tileRight && centerY >= tileTop && centerY <= tileBottom) {
+                return view;
+            }
+        }
+        return null;
+    }
+
+    private static boolean canGroup(TileSource source) {
+        return source instanceof NativeTile;
+    }
+
+    private static boolean canReceiveFolderTile(TileView view) {
+        return view.source instanceof FolderSource
+                || view.source instanceof NativeTile && view.cell.span().equals(TileLayout.Span.SMALL);
+    }
+
+    private void setFolderHover(TileView target) {
+        if (folderHover == target) return;
+        clearFolderHover();
+        folderHover = target;
+        folderDropArmed = false;
+        removeCallbacks(armFolderDrop);
+        postDelayed(armFolderDrop, FOLDER_HOVER_DELAY_MS);
+        animateFolderHover(1);
+    }
+
+    private void armFolderDrop() {
+        if (!moving || folderHover == null || folderDropArmed) return;
+        folderDropArmed = true;
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        invalidate();
     }
 
     private void clearFolderHover() {
         removeCallbacks(armFolderDrop);
-        if (folderDropArmed) animateFolderHover(0);
-        folderHover = null;
         folderDropArmed = false;
+        if (folderHover == null && folderHoverProgress == 0) return;
+        folderHover = null;
+        animateFolderHover(0);
     }
 
-    private void animateFolderHover(float end) {
-        if (folderHoverAnimator != null) folderHoverAnimator.cancel();
-        folderHoverAnimator = ValueAnimator.ofFloat(folderHoverProgress, end);
-        folderHoverAnimator.setDuration(150);
-        folderHoverAnimator.setInterpolator(new DecelerateInterpolator());
-        folderHoverAnimator.addUpdateListener(animation -> {
-            folderHoverProgress = (float) animation.getAnimatedValue();
-            if (animation.getAnimatedFraction() == 1) folderHoverAnimator = null;
-            if (folderHoverProgress == 0 && end == 0) {
-                presentedFolderTarget = null;
-                presentedFolderDrag = null;
-            }
+    private void clearDropHover() {
+        hoverCell = null;
+        clearFolderHover();
+    }
+
+    private void animateFolderHover(float target) {
+        if (folderHoverAnimation != null) folderHoverAnimation.cancel();
+        folderHoverAnimation = ValueAnimator.ofFloat(folderHoverProgress, target);
+        folderHoverAnimation.setDuration(target > folderHoverProgress ? 200 : 140);
+        folderHoverAnimation.setInterpolator(new DecelerateInterpolator());
+        folderHoverAnimation.addUpdateListener(frame -> {
+            folderHoverProgress = (float) frame.getAnimatedValue();
             invalidate();
-            if (getParent() instanceof Pager pager) pager.invalidate();
         });
-        folderHoverAnimator.start();
+        folderHoverAnimation.start();
     }
 
-    private List<TileView> folderMembers(String id) {
-        return folders.getOrDefault(id, List.of()).stream().map(tiles::get)
-                .filter(view -> view != null && view.source instanceof NativeTile).toList();
+    @Override protected void dispatchDraw(Canvas canvas) {
+        drawFolderHover(canvas, false);
+        super.dispatchDraw(canvas);
+        drawFolderHover(canvas, true);
+    }
+
+    @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+        if ((moving && child == gesture || child == folderFlight) && getParent() instanceof Pager) {
+            return false;
+        }
+        if (folderHoverProgress > 0 && child instanceof TileView view
+                && (view == folderHover || view == gesture && moving && folderHover != null)) {
+            if (folderHover.source instanceof FolderSource) {
+                if (view == folderHover) {
+                    float scale = 1 + .05f * folderHoverProgress;
+                    int save = canvas.save();
+                    canvas.scale(scale, scale, view.getX() + view.getWidth() / 2f,
+                            view.getY() + view.material.getHeight() / 2f);
+                    boolean drawn = super.drawChild(canvas, child, drawingTime);
+                    canvas.restoreToCount(save);
+                    return drawn;
+                }
+            } else {
+                boolean dragged = view != folderHover;
+                float scale = 1 - (dragged ? .23f : .17f) * folderHoverProgress;
+                float shift = unit * (dragged ? .15f : -.15f) * folderHoverProgress;
+                int save = canvas.save();
+                canvas.translate(shift, 0);
+                canvas.scale(scale, scale, view.getX() + view.getWidth() / 2f,
+                        view.getY() + view.material.getHeight() / 2f);
+                boolean drawn = super.drawChild(canvas, child, drawingTime);
+                canvas.restoreToCount(save);
+                return drawn;
+            }
+        }
+        return super.drawChild(canvas, child, drawingTime);
+    }
+
+    private void drawFolderHover(Canvas canvas, boolean foreground) {
+        if (folderHover == null || folderHoverProgress <= 0) return;
+        float left = folderHover.getX();
+        float top = folderHover.getY();
+        float width = folderHover.getWidth();
+        float height = folderHover.material.getHeight();
+        float radius = folderHover.source instanceof FolderSource
+                ? Math.min(width, height) * .24f : Math.min(width, height) / 2f;
+        if (!foreground) {
+            if (folderHover.source instanceof FolderSource) return;
+            float spread = dp(6) * folderHoverProgress;
+            folderTargetFill.setColor(0x45808080);
+            folderTargetFill.setAlpha(Math.round(0x45 * folderHoverProgress));
+            canvas.drawRoundRect(left - spread, top - spread, left + width + spread, top + height + spread,
+                    radius + spread * .5f, radius + spread * .5f, folderTargetFill);
+            return;
+        }
+        float inset = dp(2) * (1 - folderHoverProgress);
+        folderRing.setColor(folderDropArmed ? 0xe6e7f2ff : 0x99d9e7ff);
+        canvas.drawRoundRect(left + inset, top + inset, left + width - inset, top + height - inset,
+                radius, radius, folderRing);
     }
 
     private void groupTiles(TileView target, TileView dragged) {
         groupTiles(target, dragged, null, null);
     }
 
-    private void groupTiles(TileView target, TileView dragged, RectF first, RectF second) {
-        if (!editing || !views.contains(target) || !views.contains(dragged)) return;
-        String id = target.source.id();
+    private void groupTiles(TileView target, TileView dragged, RectF firstBounds, RectF secondBounds) {
+        Map<String, List<String>> nextFolders = new LinkedHashMap<>(folders);
         if (target.source instanceof FolderSource) {
-            List<String> members = new ArrayList<>(folders.get(id));
-            if (members.size() >= FOLDER_CAPACITY || members.contains(dragged.source.id())) return;
-            members.add(dragged.source.id());
-            folders.put(id, members);
-        } else {
-            id = "folder:" + java.util.UUID.randomUUID();
-            List<TileView> remaining = views.stream().filter(view -> view != dragged).toList();
-            List<TileLayout.Cell> cells = remaining.stream().map(view -> view.cell).toList();
-            List<TileLayout.Cell> placement = layout.createFolder(cells, target.cell, dragged.cell);
-            if (placement == null) return;
-            for (int i = 0; i < remaining.size(); i++) {
-                if (remaining.get(i) == target) preferences.setFolderPosition(id, placement.get(i).position());
-                else remaining.get(i).cell = placement.get(i);
-            }
-            folders.put(id, List.of(target.source.id(), dragged.source.id()));
-            if (first != null && second != null) pendingFolderCreation = new FolderCreation(id, first, second);
-        }
-        preferences.saveFolders(folders);
-        submit(installedSources);
-        if (pendingFolderCreation != null) animateLayout = true;
-    }
-
-    private void removeGridTile(TileView view) {
-        if (!(view.source instanceof FolderSource)) {
-            remove.accept(view.source.id());
+            List<String> members = new ArrayList<>(nextFolders.get(target.source.id()));
+            if (!members.contains(dragged.source.id())) members.add(dragged.source.id());
+            nextFolders.put(target.source.id(), members);
+            preferences.saveFolders(nextFolders);
+            submitGrid(installedSources);
             return;
         }
-        folders.remove(view.source.id());
-        preferences.saveFolders(folders);
-        post(() -> submit(installedSources));
+        String folderId = nextFolderId(nextFolders);
+        nextFolders.put(folderId, List.of(target.source.id(), dragged.source.id()));
+        preferences.saveFolders(nextFolders);
+        preferences.saveFolderCell(folderId, target.cell, layout.columns);
+        if (firstBounds != null && secondBounds != null) {
+            pendingFolderCreation = new FolderCreation(folderId, firstBounds, secondBounds);
+        }
+        submitGrid(installedSources);
     }
 
     private void extractFolderTile(String folderId, TileView member, TileLayout.Cell destination) {
-        if (!editing || tiles.get(member.source.id()) != member) return;
-        List<String> remaining = new ArrayList<>(folders.getOrDefault(folderId, List.of()));
-        if (!remaining.remove(member.source.id())) return;
-        if (remaining.size() < 2) folders.remove(folderId);
-        else folders.put(folderId, remaining);
-        preferences.saveFolders(folders);
-        member.cell = null;
-        submit(installedSources);
-        if (destination == null || !views.contains(member)) return;
-        List<TileLayout.Cell> placements = layout.afterMove(occupied, member.cell, destination);
-        if (placements == null) return;
-        for (int i = 0; i < views.size(); i++) views.get(i).cell = placements.get(i);
-        member.manuallyPlaced = true;
-        saveLayout();
-        animateLayout = true;
-        requestLayout();
-    }
-
-    private void showFolder(TileView folder) {
-        if (locked || isDeviceLocked.getAsBoolean()) return;
-        closeFolder();
-        List<TileView> members = folderMembers(folder.source.id());
-        if (members.size() < 2) return;
-        openFolder = new FolderPanel(folder, members);
-        folderHost.addView(openFolder, new FrameLayout.LayoutParams(-1, -1));
-        openFolder.requestFocus();
-    }
-
-    void closeFolder() {
-        closeFolder(true);
-    }
-
-    private void closeFolder(boolean refreshGrid) {
-        FolderPanel panel = openFolder;
-        if (panel == null) return;
-        openFolder = null;
-        panel.reset();
-        if (panel.getParent() == folderHost) folderHost.removeView(panel);
-        String id = panel.folder.source.id();
-        if (folders.containsKey(id) && folders.get(id).size() < 2) {
-            folders.remove(id);
-            preferences.saveFolders(folders);
-            if (refreshGrid) submitGrid(installedSources);
+        if (openFolder != null) {
+            openFolder.reset();
+            removeView(openFolder);
+            openFolder = null;
         }
+        Map<String, List<String>> nextFolders = new LinkedHashMap<>(folders);
+        List<String> members = nextFolders.get(folderId);
+        if (members == null) return;
+        List<String> updated = new ArrayList<>(members);
+        if (!updated.remove(member.source.id())) return;
+        TileView folder = tiles.get(folderId);
+        TileLayout.Cell folderCell = folder == null ? null : folder.cell;
+        String survivingId = null;
+        if (updated.size() < 2) {
+            nextFolders.remove(folderId);
+            if (updated.size() == 1) survivingId = updated.get(0);
+        } else {
+            nextFolders.put(folderId, updated);
+        }
+        preferences.saveFolders(nextFolders);
+        List<String> ids = new ArrayList<>();
+        List<TileLayout.Cell> cells = new ArrayList<>();
+        List<Boolean> placed = new ArrayList<>();
+        for (TileView view : views) {
+            if (view.source.id().equals(folderId)) continue;
+            ids.add(view.source.id());
+            cells.add(view.cell);
+            placed.add(view.manuallyPlaced);
+        }
+        if (survivingId != null && folderCell != null) {
+            ids.add(survivingId);
+            cells.add(folderCell);
+            placed.add(true);
+        }
+        TileLayout.Cell resolved = new TileLayout.Cell(destination.position(),
+                member.source.allowedSize(TileLayout.Span.SMALL));
+        if (layout.isFree(resolved, cells, null)) {
+            ids.add(member.source.id());
+            cells.add(resolved);
+            placed.add(true);
+        } else {
+            List<TileLayout.Cell> extended = new ArrayList<>(cells);
+            TileLayout.Cell anchor = layout.firstFree(resolved.span(), extended);
+            extended.add(anchor);
+            List<TileLayout.Cell> shifted = layout.afterMove(extended, anchor, resolved);
+            if (shifted != null) {
+                cells = new ArrayList<>(shifted.subList(0, cells.size()));
+                ids.add(member.source.id());
+                cells.add(shifted.get(cells.size()));
+                placed.add(true);
+            } else {
+                ids.add(member.source.id());
+                cells.add(anchor);
+                placed.add(true);
+            }
+        }
+        preferences.save(ids, cells, placed, layout.columns);
+        submitGrid(installedSources);
     }
 
-    private final class FolderPanel extends FrameLayout {
+    private static String nextFolderId(Map<String, List<String>> existing) {
+        int index = 1;
+        while (existing.containsKey(FOLDER_PREFIX + index)) index++;
+        return FOLDER_PREFIX + index;
+    }
+
+    private TileLayout.Cell dragTarget(TileView view, float dx, float dy) {
+        float left = cellLeft(view.cell) + dx;
+        float top = cellTop(view.cell) + dy;
+        float tileWidth = spanPixels(view.cell.span().columns());
+        float tileHeight = spanPixels(view.cell.span().rows());
+        float centerX = left + tileWidth / 2f;
+        float centerY = top + tileHeight / 2f;
+        int page = (int) Math.floor(Math.max(0, centerX) / pageStep);
+        if (page < 0 || page >= pageCount) return null;
+        if (top + tileHeight < getPaddingTop() || top > getMeasuredHeight() - getPaddingBottom()) return null;
+        int rawColumn = (int) Math.floor((left - pageOffset(page) - gridLeft + gap / 2f) / pitch());
+        int rawRow = (int) Math.floor((top - getPaddingTop() + gap / 2f) / pitch());
+        int column = Math.max(0, Math.min(layout.columns - view.cell.span().columns(), rawColumn));
+        int row = Math.max(0, Math.min(layout.rowsPerPage - view.cell.span().rows(), rawRow));
+        return new TileLayout.Cell(new TileLayout.Position(column, page * layout.rowsPerPage + row), view.cell.span());
+    }
+
+    private void settleDragMagnet() {
+        if (!moving || gesture == null || hoverCell == null || folderHover != null) return;
+        TileLayout.Cell target = dragTarget(gesture, dragDx, dragDy);
+        if (!Objects.equals(target, hoverCell)) return;
+        dropCell = target;
+        invalidate();
+        postDelayed(previewOccupiedDrop, 160);
+    }
+
+    private void resizeTile(float dx, float dy) {
+        TileView view = gesture;
+        if (view == null) return;
+        if (Math.hypot(dx, dy) > touchSlop / 2f) resizeMoved = true;
+        int maxColumns = Math.min(layout.columns - view.cell.col(), maxSpan(view, true));
+        int maxRows = Math.min(layout.rowsPerPage - view.cell.row() % layout.rowsPerPage, maxSpan(view, false));
+        float maxWidth = spanPixels(maxColumns);
+        float maxHeight = spanPixels(maxRows);
+        resizeWidth = rubberBand(resizeReferenceWidth + dx, unit, maxWidth);
+        resizeHeight = rubberBand(resizeReferenceHeight + dy, unit, maxHeight);
+        TileLayout.Span next = closestSize(view, resizeWidth, resizeHeight);
+        if (!next.equals(snap)) {
+            snap = next;
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            List<TileLayout.Cell> choice = resizeChoices.get(snap);
+            if (!Objects.equals(choice, resizeTargetLayout)) {
+                resizeTargetLayout = choice;
+                setPreview(choice);
+            }
+        }
+        float blur = Math.max(Math.abs(resizeWidth - spanPixels(snap.columns())),
+                Math.abs(resizeHeight - spanPixels(snap.rows()))) / Math.max(1f, pitch());
+        if (view.source instanceof NativePluginTile plugin) {
+            plugin.previewResize(view.nativeView, resizeWidth, spanPixels(TileLayout.Span.WIDE.columns()),
+                    spanPixels(TileLayout.Span.FULL_WIDE.columns()), view.cell.span());
+        } else {
+            view.blendResize((resizeWidth - unit) / pitch(), (resizeHeight - unit) / pitch(),
+                    Math.min(dragBlur.length - 1, Math.round(blur * 16)));
+        }
+        view.layoutAt(cellLeft(view.cell), cellTop(view.cell),
+                cellLeft(view.cell) + resizeWidth, cellTop(view.cell) + resizeHeight);
+        view.placeActiveBadge();
+        invalidate();
+    }
+
+    private void settleResize(TileView view) {
+        settling = true;
+        pointer = -1;
+        resizeTargetLayout = null;
+        float targetWidth = spanPixels(snap.columns());
+        float targetHeight = spanPixels(snap.rows());
+        if (Math.abs(resizeWidth - targetWidth) < 1 && Math.abs(resizeHeight - targetHeight) < 1) {
+            cancelGesture();
+            return;
+        }
+        if (spring != null) spring.close();
+        spring = ResizeSpring.start(getContext().getClassLoader(), resizeWidth, resizeHeight,
+                targetWidth, targetHeight, (width, height) -> {
+                    resizeWidth = width;
+                    resizeHeight = height;
+                    float blur = Math.max(Math.abs(resizeWidth - targetWidth),
+                            Math.abs(resizeHeight - targetHeight)) / Math.max(1f, pitch());
+                    if (view.source instanceof NativePluginTile plugin) {
+                        plugin.previewResize(view.nativeView, resizeWidth, spanPixels(TileLayout.Span.WIDE.columns()),
+                                spanPixels(TileLayout.Span.FULL_WIDE.columns()), view.cell.span());
+                    } else {
+                        view.blendResize((resizeWidth - unit) / pitch(), (resizeHeight - unit) / pitch(),
+                                Math.min(dragBlur.length - 1, Math.round(blur * 14)));
+                    }
+                    view.layoutAt(cellLeft(view.cell), cellTop(view.cell),
+                            cellLeft(view.cell) + resizeWidth, cellTop(view.cell) + resizeHeight);
+                    view.placeActiveBadge();
+                }, () -> {
+                    if (settling) cancelGesture();
+                });
+        postDelayed(finishResize, 550);
+    }
+
+    private TileLayout.Span closestSize(TileView view, float width, float height) {
+        TileLayout.Span best = view.cell.span();
+        float bestDistance = Float.MAX_VALUE;
+        for (TileLayout.Span size : view.source.resizeSizes()) {
+            if (!fits(view, size)) continue;
+            if (!size.equals(view.cell.span()) && !resizeChoices.containsKey(size)) continue;
+            float dx = (width - spanPixels(size.columns())) / pitch();
+            float dy = (height - spanPixels(size.rows())) / pitch();
+            float distance = dx * dx + dy * dy;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = size;
+            }
+        }
+        return best;
+    }
+
+    private int maxSpan(TileView view, boolean horizontal) {
+        int max = 1;
+        for (TileLayout.Span size : view.source.resizeSizes()) {
+            max = Math.max(max, horizontal ? size.columns() : size.rows());
+        }
+        return max;
+    }
+
+    private float rubberBand(float value, float min, float max) {
+        if (value < min) return min - stretch(min - value, pitch());
+        if (value > max) return max + stretch(value - max, pitch());
+        return value;
+    }
+
+    private static float stretch(float over, float limit) {
+        return (1 - 1 / (over * .55f / limit + 1)) * limit * .42f;
+    }
+
+    private final class FolderOverlay extends FrameLayout {
         private final TileView folder;
-        private final TileLayout.Span memberSpan;
-        private final int memberHeight, cellWidth, columnLimit, cellMargin, edge;
-        private ValueAnimator sizeAnimation;
-        private final Map<FrameLayout, Rect> previousCells = new LinkedHashMap<>();
-        private float animatedWidth, animatedHeight;
-        private final List<TileView> members;
-        private final List<FrameLayout> cells = new ArrayList<>();
-        private final LinearLayout contents;
-        private final FrameLayout card;
-        private final FrameLayout backdrop;
-        private final FolderPreview preview;
-        private final View surface;
-        private final FolderSpring motion;
-        private final Rect bounds = new Rect();
+        private final boolean editing;
+        private final Paint scrim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF anchor = new RectF();
         private final RectF thumbnail = new RectF();
-        private final Paint scrim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Rect bounds = new Rect();
         private final int[] location = new int[2];
         private final int[] origin = new int[2];
+        private final List<TileView> members;
+        private final List<FrameLayout> cells = new ArrayList<>();
+        private final Map<FrameLayout, Rect> previousCells = new LinkedHashMap<>();
+        private final FrameLayout backdrop;
+        private final View surface;
+        private final FolderPreview preview;
+        private final FrameLayout card;
+        private final LinearLayout contents;
+        private final FolderSpring motion;
+        private final TileLayout.Span memberSpan;
+        private final int columnLimit, edge, cellMargin, cellWidth, memberHeight;
         private final float anchorAlpha;
         private final int anchorAccessibility;
-        private float progress, downX, downY, offsetX, offsetY;
-        private float closedRadius, backdropRadius;
+        private float progress, closedRadius, backdropRadius, downX, downY, offsetX, offsetY;
+        private float animatedWidth, animatedHeight;
         private int pointer = -1;
         private boolean started, closing;
-        private FrameLayout removingCell;
         private TileView candidate, dragged;
-        private FrameLayout originalCell;
+        private FrameLayout originalCell, removingCell;
         private TileLayout.Cell drop;
+        private ValueAnimator sizeAnimation;
 
-        FolderPanel(TileView folder, List<TileView> members) {
+        FolderOverlay(TileView folder, List<TileView> members, boolean editing) {
             super(TileGrid.this.getContext());
             this.folder = folder;
-            memberSpan = wideFolders ? TileLayout.Span.WIDE : TileLayout.Span.SMALL;
+            this.editing = editing;
             this.members = new ArrayList<>(members);
-            anchorAlpha = folder.verticalContent.getAlpha();
-            anchorAccessibility = folder.getImportantForAccessibility();
-            setTranslationZ(dp(64));
+            setWillNotDraw(false);
+            setClickable(true);
+            setFocusableInTouchMode(true);
             setClipChildren(false);
             setClipToPadding(false);
-            setFocusableInTouchMode(true);
-            setClickable(true);
-            setWillNotDraw(false);
-            setAccessibilityPaneTitle(localized("Folder", "Папка"));
-            motion = new FolderSpring(folderSpring, this::drawProgress, () -> {
-                if (closing && openFolder == this) post(() -> {
-                    if (openFolder == this) closeFolder();
-                });
-            });
-
-            preview = folder.nativeView instanceof FolderPreview rendered ? rendered : null;
-            if (preview != null) preview.finishCreation();
+            anchorAlpha = folder.verticalContent.getAlpha();
+            anchorAccessibility = folder.getImportantForAccessibility();
+            preview = folder.nativeView instanceof FolderPreview folderPreview ? folderPreview : null;
             surface = preview == null ? null : preview.surface;
-            closedRadius = preview == null ? 0 : preview.radius;
+            if (surface != null) preview.removeView(surface);
+            closedRadius = preview == null ? unit * .225f : preview.radius;
+            backdropRadius = closedRadius;
             backdrop = new FrameLayout(getContext()) {
-                private final Paint fallback = new Paint(Paint.ANTI_ALIAS_FLAG);
-                @Override protected void onDraw(Canvas canvas) {
-                    if (surface != null) return;
-                    fallback.setColor(FOLDER_FALLBACK_COLOR);
-                    canvas.drawRoundRect(0, 0, getWidth(), getHeight(), backdropRadius, backdropRadius, fallback);
+                @Override protected void dispatchDraw(Canvas canvas) {
+                    if (surface == null) {
+                        scrim.setColor(FOLDER_FALLBACK_COLOR);
+                        canvas.drawRoundRect(0, 0, getWidth(), getHeight(), backdropRadius, backdropRadius, scrim);
+                    }
+                    super.dispatchDraw(canvas);
                 }
             };
             backdrop.setWillNotDraw(false);
-            backdrop.setAlpha(0);
-            if (surface != null) {
-                preview.removeView(surface);
-                backdrop.addView(surface, new FrameLayout.LayoutParams(-1, -1));
-            }
+            backdrop.setClipChildren(false);
+            if (surface != null) backdrop.addView(surface, new FrameLayout.LayoutParams(-1, -1));
             addView(backdrop, new FrameLayout.LayoutParams(0, 0));
+
+            memberSpan = editing ? TileLayout.Span.SMALL : TileLayout.Span.WIDE;
+            columnLimit = editing ? 3 : 2;
+            edge = dp(18);
+            cellMargin = dp(8);
+            memberHeight = unit + (showTileNames && memberSpan.equals(TileLayout.Span.SMALL) ? compactLabelExtension() : 0);
+            int hostWidth = folderHost.getWidth() > 0 ? folderHost.getWidth() : getWidth();
+            int available = Math.max(unit * 2, hostWidth - dp(40) - 2 * edge);
+            cellWidth = memberSpan.equals(TileLayout.Span.SMALL) ? unit
+                    : Math.min(unit * 2 + gap, Math.max(unit + dp(24), (available - columnLimit * 2 * cellMargin) / columnLimit));
+
             card = new FrameLayout(getContext());
-            card.setPivotX(0);
-            card.setPivotY(0);
             card.setClipChildren(false);
-            card.setClickable(true);
+            card.setClipToPadding(false);
             contents = new LinearLayout(getContext());
             contents.setOrientation(LinearLayout.VERTICAL);
-            contents.setGravity(Gravity.CENTER_HORIZONTAL);
             contents.setClipChildren(false);
             contents.setClipToPadding(false);
-
-            columnLimit = wideFolders ? 2 : 4;
             int columns = Math.min(columnLimit, members.size());
-            // Members use the same 1x1 size and spacing as the grid, so a tile keeps its size when the folder opens.
-            cellMargin = gap / 2;
-            edge = Math.max(0, dp(10) - cellMargin);
-            contents.setPadding(edge, edge, edge, edge);
-            int hostWidth = folderHost.getWidth() > 0 ? folderHost.getWidth() : getResources().getDisplayMetrics().widthPixels;
-            int fit = (hostWidth - dp(24) - 2 * edge) / columns - 2 * cellMargin;
-            int side = Math.max(dp(36), Math.min(unit, wideFolders ? (fit - gap) / 2 : fit));
-            memberHeight = side;
-            cellWidth = wideFolders ? side * 2 + gap : side;
             LinearLayout row = null;
+            int side = memberHeight;
             for (int i = 0; i < members.size(); i++) {
                 if (i % columns == 0) {
                     row = new LinearLayout(getContext());
+                    row.setOrientation(LinearLayout.HORIZONTAL);
                     row.setClipChildren(false);
-                    contents.addView(row);
+                    row.setClipToPadding(false);
+                    contents.addView(row, new LinearLayout.LayoutParams(-2, -2));
                 }
                 TileView member = members.get(i);
-                TileGrid.this.removeView(member);
-                // A renderer detached from its drawing surface must get fresh material layers.
-                member.releaseNativeView();
+                if (member.getParent() instanceof ViewGroup parent) parent.removeView(member);
                 member.inFolderPanel = true;
                 prepareMemberRenderer(member);
                 member.setVisibility(VISIBLE);
@@ -1337,6 +1502,13 @@ final class TileGrid extends ViewGroup {
             addView(card, new FrameLayout.LayoutParams(cardWidth(columns),
                     cardHeight((members.size() + columns - 1) / columns), Gravity.CENTER));
             card.setAlpha(0);
+            motion = new FolderSpring(folderSpring, this::drawProgress, () -> {
+                if (closing && openFolder == this) {
+                    reset();
+                    removeView(this);
+                    openFolder = null;
+                }
+            });
         }
 
         private int cardWidth(int columns) { return columns * (cellWidth + 2 * cellMargin) + 2 * edge; }
@@ -1392,7 +1564,6 @@ final class TileGrid extends ViewGroup {
                         rememberCellPositions(cell);
                         members.remove(index);
                         cells.remove(index);
-                        // Detach the view from the folder so the grid can dispose of it below.
                         restoreMemberToGrid(member);
                         LinearLayout row = (LinearLayout) cell.getParent();
                         int rowIndex = contents.indexOfChild(row);
@@ -1406,13 +1577,10 @@ final class TileGrid extends ViewGroup {
                         }
                         if (row.getChildCount() == 0) contents.removeView(row);
 
-                        // Keep the open editor anchored until it is dismissed, even with one member.
                         folders.put(id, remaining);
                         Map<String, List<String>> saved = new LinkedHashMap<>(folders);
                         if (remaining.size() < 2) saved.remove(id);
                         preferences.saveFolders(saved);
-                        // Drop the tile locally first so it never flashes back into the grid,
-                        // then ask the stock panel to delete it. Only dragging a tile out keeps it.
                         List<TileSource> kept = new ArrayList<>(installedSources);
                         kept.removeIf(source -> source.id().equals(removedId));
                         submitGrid(kept);
@@ -1515,7 +1683,7 @@ final class TileGrid extends ViewGroup {
             card.setTranslationY(dy);
             card.setScaleX(sx);
             card.setScaleY(sy);
-            card.setAlpha(1);
+            card.setAlpha(drop != null ? .35f : 1);
             int x = Math.round(card.getLeft() + dx), y = Math.round(card.getTop() + dy);
             int w = Math.max(1, Math.round(width * sx)), h = Math.max(1, Math.round(height * sy));
             if (animatedWidth > 0 && !closing) {
@@ -1650,10 +1818,12 @@ final class TileGrid extends ViewGroup {
                 if (action == MotionEvent.ACTION_UP && drop != null) {
                     TileView member = dragged;
                     TileLayout.Cell destination = drop;
+                    dragged = null;
+                    originalCell = null;
+                    candidate = null;
+                    drop = null;
                     closing = true;
-                    post(() -> {
-                        if (openFolder == this) extractFolderTile(folder.source.id(), member, destination);
-                    });
+                    extractFolderTile(folder.source.id(), member, destination);
                 } else if (action == MotionEvent.ACTION_UP && index >= 0) {
                     int target = -1;
                     for (int i = 0; i < cells.size(); i++) {
@@ -1706,9 +1876,10 @@ final class TileGrid extends ViewGroup {
                     || y < location[1] || y >= location[1] + pager.viewportHeight()) return null;
             TileGrid.this.getLocationOnScreen(location);
             int page = pager.currentPage();
-            int column = (int) ((x - location[0] - pageOffset(page) - gridLeft + gap / 2f) / pitch());
-            int row = (int) ((y - location[1] - TileGrid.this.getPaddingTop() + gap / 2f) / pitch());
-            if (column < 0 || column >= layout.columns || row < 0 || row >= layout.rowsPerPage) return null;
+            int rawColumn = (int) Math.floor((x - location[0] - pageOffset(page) - gridLeft + gap / 2f) / pitch());
+            int rawRow = (int) Math.floor((y - location[1] - TileGrid.this.getPaddingTop() + gap / 2f) / pitch());
+            int column = Math.max(0, Math.min(layout.columns - 1, rawColumn));
+            int row = Math.max(0, Math.min(layout.rowsPerPage - 1, rawRow));
             return new TileLayout.Cell(new TileLayout.Position(column, page * layout.rowsPerPage + row),
                     TileLayout.Span.SMALL);
         }
@@ -1744,8 +1915,8 @@ final class TileGrid extends ViewGroup {
                 firstRow.addView(second, firstIndex);
                 secondRow.addView(first, secondIndex);
             }
-            java.util.Collections.swap(cells, from, to);
-            java.util.Collections.swap(members, from, to);
+            Collections.swap(cells, from, to);
+            Collections.swap(members, from, to);
             for (int index : new int[]{from, to}) {
                 TileView member = members.get(index);
                 member.releaseNativeView();
@@ -1813,7 +1984,6 @@ final class TileGrid extends ViewGroup {
             for (TileView member : members) restoreMemberToGrid(member);
         }
 
-        // True when every tile still in this folder is unchanged in the incoming list.
         boolean keepsMembers(List<TileSource> sources) {
             for (TileView member : members) {
                 if (!sources.contains(member.source)) return false;
@@ -1826,7 +1996,8 @@ final class TileGrid extends ViewGroup {
             resetMemberTransform(member);
             member.releaseNativeView();
             member.inFolderPanel = false;
-            member.setVisibility(GONE);
+            boolean stillGrouped = folders.values().stream().anyMatch(list -> list.contains(member.source.id()));
+            member.setVisibility(stillGrouped ? GONE : VISIBLE);
             member.removeHandle.setVisibility(editing && member.source.removable() ? VISIBLE : GONE);
             member.grip.setVisibility(editing && member.source.resizeSizes().size() > 1 ? VISIBLE : INVISIBLE);
             TileGrid.this.addView(member);
@@ -1856,7 +2027,7 @@ final class TileGrid extends ViewGroup {
         }
     }
 
-    private final class FolderPreview extends FrameLayout {
+        private final class FolderPreview extends FrameLayout {
         private final String id;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final NativeTile nativeTile;
@@ -1891,7 +2062,9 @@ final class TileGrid extends ViewGroup {
         }
 
         void syncMembers() {
-            List<TileView> members = folderMembers(id).stream().limit(FOLDER_PREVIEW_COUNT).toList();
+            List<TileView> allMembers = folderMembers(id);
+            List<TileView> members = allMembers.stream().limit(FOLDER_PREVIEW_COUNT).toList();
+            int directCount = allMembers.size() <= 4 ? 4 : 3;
             for (String key : List.copyOf(thumbnails.keySet())) {
                 Thumbnail current = thumbnails.get(key);
                 if (members.stream().noneMatch(member -> member.source == current.tile())) {
@@ -1914,17 +2087,19 @@ final class TileGrid extends ViewGroup {
             for (int i = 0; i < members.size(); i++) {
                 Thumbnail thumbnail = thumbnails.get(members.get(i).source.id());
                 if (thumbnail != null) {
-                    thumbnail.view().setImportantForAccessibility(i < 3 ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    thumbnail.view().setImportantForAccessibility(i < directCount ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
                             : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 }
             }
+            expand.setVisibility(allMembers.size() > 4 ? VISIBLE : GONE);
             expand.bringToFront();
             requestLayout();
         }
 
         View quickAnchor(String spec) {
             List<TileView> members = folderMembers(id);
-            for (int i = 0; i < Math.min(3, members.size()); i++) {
+            int directCount = members.size() <= 4 ? 4 : 3;
+            for (int i = 0; i < Math.min(directCount, members.size()); i++) {
                 if (!members.get(i).source.id().equals(spec)) continue;
                 Thumbnail thumbnail = thumbnails.get(spec);
                 return thumbnail == null ? null : thumbnail.tile().dialogAnchor(thumbnail.view());
@@ -1974,9 +2149,13 @@ final class TileGrid extends ViewGroup {
             applyAppearance();
             List<TileView> members = folderMembers(id);
             float side = Math.min(getWidth(), getHeight()) * .37f;
-            float expandX = getWidth() * .71f, expandY = getHeight() * .71f;
-            expand.layout(Math.round(expandX - side / 2), Math.round(expandY - side / 2),
-                    Math.round(expandX + side / 2), Math.round(expandY + side / 2));
+            if (members.size() > 4) {
+                float expandX = getWidth() * .71f, expandY = getHeight() * .71f;
+                expand.layout(Math.round(expandX - side / 2), Math.round(expandY - side / 2),
+                        Math.round(expandX + side / 2), Math.round(expandY + side / 2));
+            } else {
+                expand.layout(0, 0, 0, 0);
+            }
             for (int i = 0; i < members.size(); i++) {
                 Thumbnail thumbnail = thumbnails.get(members.get(i).source.id());
                 if (thumbnail == null) continue;
@@ -2047,10 +2226,10 @@ final class TileGrid extends ViewGroup {
 
         private void thumbnailBounds(int i, RectF out) {
             float side = Math.min(getWidth(), getHeight()) * .37f;
-            float centerX = getWidth() * (i == 1 ? .71f : .29f);
-            float centerY = getHeight() * (i == 2 ? .71f : .29f);
+            float centerX = getWidth() * (i == 1 || i == 3 ? .71f : .29f);
+            float centerY = getHeight() * (i == 2 || i == 3 ? .71f : .29f);
             float shownSize = side;
-            if (i >= 3) {
+            if (i >= 4 || (i == 3 && folderMembers(id).size() > 4)) {
                 int index = Math.min(i, FOLDER_PREVIEW_COUNT - 1) - 3;
                 float step = side / 2;
                 centerX = getWidth() * .71f - side / 2 + (index % 2 + .5f) * step;
@@ -2072,11 +2251,13 @@ final class TileGrid extends ViewGroup {
             }
             super.dispatchDraw(canvas);
             List<TileView> members = folderMembers(id);
+            int directCount = members.size() <= 4 ? 4 : 3;
             float size = Math.min(width, height) * .235f;
-            for (int i = 0; i < Math.min(3, members.size()); i++) {
+            for (int i = 0; i < Math.min(directCount, members.size()); i++) {
                 TileView member = members.get(i);
                 if (member.state == null || thumbnails.containsKey(member.source.id())) continue;
-                float x = width * (i == 1 ? .71f : .29f), y = height * (i == 2 ? .71f : .29f);
+                float x = width * (i == 1 || i == 3 ? .71f : .29f);
+                float y = height * (i == 2 || i == 3 ? .71f : .29f);
                 int save = canvas.save();
                 canvas.translate(x - size, y - size);
                 member.drawIcon(canvas, size * 2, size * 2, true, member.state.state() == 2);
@@ -2320,7 +2501,6 @@ final class TileGrid extends ViewGroup {
             float bandTop = getPaddingTop() + pageRow * pitch();
             float pivot = clampedProgress(rowPose.pivot()) * unit;
             float proposedTop = bandTop + rowPose.offset() + pivot * (1 - rowPose.scale());
-            // A tile spanning two rows makes both rows share a single native motion target.
             float clearance = Math.max(0, previousBottom - proposedTop);
             int labelOverhang = 0;
             for (TileView view : views) {
@@ -2493,7 +2673,6 @@ final class TileGrid extends ViewGroup {
                 if (usesLandscapePaging() && grid.pageCount > 1) velocityTracker = VelocityTracker.obtain();
             }
             if (velocityTracker != null) {
-                // The pager can move under the pointer during a native shade transition.
                 MotionEvent raw = MotionEvent.obtain(event);
                 raw.offsetLocation(event.getRawX() - event.getX(), event.getRawY() - event.getY());
                 velocityTracker.addMovement(raw);
@@ -2510,7 +2689,6 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override public void requestDisallowInterceptTouchEvent(boolean disallow) {
-            // Regular tile descendants can request a lock before the swipe axis is known.
             if (editorGestureLocked || paging || disallow && !draggableControl) return;
             controlGestureLocked = disallow;
             super.requestDisallowInterceptTouchEvent(disallow);
@@ -2870,7 +3048,7 @@ final class TileGrid extends ViewGroup {
                 if (isDeviceLocked.getAsBoolean()) {
                     if (!source.nativeTouchOnKeyguard()) requestUnlock.run();
                 } else if (!editing && state != null && state.state() != 0) {
-                    source.click(nativeView != null && source instanceof NativeTile ? nativeView : v);
+                    source.click(nativeView != null && (source instanceof NativeTile || source instanceof NativePluginTile) ? nativeView : v);
                 }
             });
             setOnLongClickListener(v -> {
@@ -3204,7 +3382,6 @@ final class TileGrid extends ViewGroup {
             if (nativeView instanceof MediaTileLayout media) {
                 media.setGridMetrics(unit, pitch());
             } else if (nativeView != null && source.reuseViewOnResize()) {
-                // The native slider resolves its corner radius during measurement.
                 float widthProgress = clampedProgress((MeasureSpec.getSize(widthSpec) - unit) / (float) pitch());
                 source.updateShape(nativeView, widthProgress);
             }
