@@ -423,7 +423,9 @@ final class TileGrid extends ViewGroup {
 
     @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
         // 끄는(크기 조절하는) 타일은 Pager가 잘라내기 바깥에서 맨 위에 따로 그린다.
-        if (child == lifted && !liftedPass && liftsGesture()) return false;
+        if (!liftedPass && ((child == lifted && liftsGesture()) || (child == liftedFolder && liftsChild(liftedFolder)))) {
+            return false;
+        }
         if (!(child instanceof TileView tile) || tile.cell == null) return super.drawChild(canvas, child, drawingTime);
         return (nativeSwipePage < 0 || layout.page(tile.cell) == nativeSwipePage)
                 && super.drawChild(canvas, child, drawingTime);
@@ -435,18 +437,41 @@ final class TileGrid extends ViewGroup {
     private boolean liftedPass;
     private View lifted;
 
+    // 펼친 폴더 카드: 타일 영역보다 넓어서(와이파이 상세 카드처럼) 페이지 잘라내기 바깥에서 그린다.
+    private View liftedFolder;
+
     private boolean liftsGesture() {
-        return lifted != null && lifted.getParent() == this && getParent() instanceof Pager;
+        return liftsChild(lifted);
+    }
+
+    private boolean liftsChild(View child) {
+        return child != null && child.getParent() == this && getParent() instanceof Pager;
     }
 
     void drawLiftedTile(Canvas canvas, long drawingTime) {
-        if (!liftsGesture()) return;
+        boolean folder = liftsChild(liftedFolder), tile = liftsGesture();
+        if (!folder && !tile) return;
         liftedPass = true;
         try {
-            super.drawChild(canvas, lifted, drawingTime);
+            if (folder) super.drawChild(canvas, liftedFolder, drawingTime);
+            if (tile && lifted != liftedFolder) super.drawChild(canvas, lifted, drawingTime);
         } finally {
             liftedPass = false;
         }
+    }
+
+    private void liftFolder(View panel) {
+        removeCallbacks(restoreAncestorClipping);
+        liftedFolder = panel;
+        if (clipRestorers.isEmpty()) {
+            ViewParent parent = getParent();
+            while (parent instanceof ViewGroup group) {
+                unclip(group);
+                parent = group.getParent();
+            }
+        }
+        invalidate();
+        if (getParent() instanceof View parentView) parentView.invalidate();
     }
 
     // 끌거나 크기를 바꾸는 타일이 패널 테두리 밖으로 나가도 보이도록 상위 뷰들의 잘라내기를 잠시 끈다.
@@ -484,7 +509,7 @@ final class TileGrid extends ViewGroup {
     }
 
     private void restoreAncestorClipping() {
-        if (gesture != null) return;
+        if (gesture != null || openFolder != null) return;
         for (int i = clipRestorers.size() - 1; i >= 0; i--) {
             try {
                 clipRestorers.get(i).run();
@@ -1377,6 +1402,7 @@ final class TileGrid extends ViewGroup {
         openFolder = new FolderPanel(folder, members, startBox, starts);
         addView(openFolder);
         openFolder.setTranslationZ(dp(24));
+        liftFolder(openFolder);
         lockGesture(true);
         requestLayout();
         if (instant) {
@@ -1410,7 +1436,12 @@ final class TileGrid extends ViewGroup {
         // 패널을 떼면 터치가 그리드로 바로 넘어간다(끌어서 꺼낸 타일은 그리드가 계속 끈다).
         panel.detached = true;
         removeView(panel);
-        if (gesture == null) lockGesture(false);
+        if (liftedFolder == panel) liftedFolder = null;
+        if (gesture == null) {
+            lockGesture(false);
+            removeCallbacks(restoreAncestorClipping);
+            restoreAncestorClipping();
+        }
         requestLayout();
         invalidate();
     }
@@ -1612,9 +1643,12 @@ final class TileGrid extends ViewGroup {
             animator = null;
         }
 
+        // 타일 묶음 왼쪽(카드 안에서 가로 가운데)
+        float contentLeft;
+
         private float pad() {
-            // 카드 안쪽 여백을 줄여 펼친 타일이 그리드 타일과 거의 같은 크기가 되게 한다.
-            return dp(10);
+            // 와이파이 상세 카드와 비슷한 안쪽 여백
+            return dp(22);
         }
 
         private int headerHeight() {
@@ -1627,11 +1661,11 @@ final class TileGrid extends ViewGroup {
 
         /** 펼친 상태의 i번째 타일 왼쪽 위(패널 좌표). */
         private float endX(int i) {
-            return endBox.left + pad() * fit + (i % layout.columns) * pitch() * fit;
+            return contentLeft + (i % layout.columns) * pitch() * fit;
         }
 
         private float endY(int i) {
-            return endBox.top + pad() * fit + headerHeight() + (i / layout.columns) * pitch() * fit;
+            return endBox.top + pad() + headerHeight() + (i / layout.columns) * pitch() * fit;
         }
 
         private float tileSize() {
@@ -1668,19 +1702,31 @@ final class TileGrid extends ViewGroup {
             super.onLayout(changed, left, top, right, bottom);
             int columns = layout.columns;
             int rows = Math.max(1, (members.size() + columns - 1) / columns);
-            float natural = spanPixels(columns) + 2 * pad();
-            fit = Math.min(1f, (getWidth() - 2f * dp(2)) / natural);
-            float width = natural * fit;
-            float height = (rows * pitch() - (tileNames ? 0 : gap) + 2 * pad()) * fit + headerHeight();
-            float x = (getWidth() - width) / 2f;
-            float y = Math.max(dp(8), Math.min(startBox.top - getTop() - pad(), getHeight() - height - dp(8)));
+            // 순정 와이파이·미디어 상세 카드처럼 화면 양옆에 같은 여백을 두고, 세로는 화면 가운데.
+            int[] screen = new int[2];
+            getLocationOnScreen(screen);
+            View root = getRootView();
+            int screenWidth = root != null && root.getWidth() > 0 ? root.getWidth()
+                    : getResources().getDisplayMetrics().widthPixels;
+            int screenHeight = root != null && root.getHeight() > 0 ? root.getHeight()
+                    : getResources().getDisplayMetrics().heightPixels;
+            float margin = screenWidth * .068f;
+            float width = screenWidth - 2 * margin;
+            float natural = spanPixels(columns);
+            fit = Math.max(.5f, Math.min(1f, (width - 2 * pad()) / natural));
+            float height = rows * pitch() * fit - (tileNames ? 0 : gap * fit) + 2 * pad() + headerHeight();
+            float x = margin - screen[0];
+            float y = (screenHeight - height) / 2f - screen[1];
+            // 타일을 누를 수 있도록 카드는 타일 영역 안에서만 위아래로 움직인다.
+            y = Math.max(dp(4), Math.min(y, getHeight() - height - dp(4)));
             endBox.set(x, y, x + width, y + height);
+            contentLeft = x + (width - natural * fit) / 2f;
             applyProgress(progress);
         }
 
         @Override protected void onDraw(Canvas canvas) {
             float t = Math.max(0f, Math.min(1f, progress));
-            float radius = lerp(startBox.width() * .2f, dp(28), t);
+            float radius = lerp(startBox.width() * .2f, dp(32), t);
             drawGlass(canvas, box, radius, fill, t, false);
             if (editing && t > .6f) {
                 hint.setColor((Math.round(204 * (t - .6f) / .4f) << 24) | 0xffffff);
@@ -1869,18 +1915,22 @@ final class TileGrid extends ViewGroup {
         // 아래 깔리는 옅은 어둠(밝은 배경에서도 카드가 떠 보이게)
         paint.setShader(null);
         // 무채색 짙은 회색 유리(예전 파란 회색과 같은 진하기, 색만 뺌)
-        paint.setColor(Color.argb(Math.round(118 + 30 * expand), 40, 40, 40));
+        paint.setColor(Color.argb(Math.round(118 - 78 * expand), 40, 40, 40));
         canvas.drawRoundRect(rect, radius, radius, paint);
-        int topAlpha = Math.round(38 + 6 * expand), bottomAlpha = Math.round(12 + 4 * expand);
+        int topAlpha = Math.round(38 + 12 * expand), bottomAlpha = Math.round(12 + 14 * expand);
         paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
                 Color.argb(topAlpha, 255, 255, 255), Color.argb(bottomAlpha, 255, 255, 255), Shader.TileMode.CLAMP));
         canvas.drawRoundRect(rect, radius, radius, paint);
         paint.setStyle(Paint.Style.STROKE);
         float stroke = dp(1);
         paint.setStrokeWidth(stroke);
-        int rimTop = edit ? 170 : 120, rimBottom = edit ? 80 : 40;
+        int rimTop = edit ? 170 : Math.round(120 + 20 * expand);
+        int rimMiddle = edit ? 80 : Math.round(40 - 10 * expand);
+        int rimBottom = edit ? 80 : Math.round(40 + 70 * expand);
         paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
-                Color.argb(rimTop, 255, 255, 255), Color.argb(rimBottom, 255, 255, 255), Shader.TileMode.CLAMP));
+                new int[]{Color.argb(rimTop, 255, 255, 255), Color.argb(rimMiddle, 255, 255, 255),
+                        Color.argb(rimBottom, 255, 255, 255)},
+                new float[]{0f, .5f, 1f}, Shader.TileMode.CLAMP));
         float inset = stroke / 2f;
         RectF rim = new RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset);
         canvas.drawRoundRect(rim, Math.max(0, radius - inset), Math.max(0, radius - inset), paint);
