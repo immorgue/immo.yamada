@@ -3134,6 +3134,35 @@ final class TileGrid extends ViewGroup {
             return super.performAccessibilityAction(action, arguments);
         }
 
+        private boolean folderMaterialTried;
+        private NativeTile.PanelMaterial folderMaterial;
+
+        /**
+         * 폴더 바탕에 순정 패널 재질을 입힌다. 재질을 바탕 뷰 자체에 붙이고 그 뷰의 둥근 외곽선으로
+         * 자르므로 모서리가 매끄럽고, 재질의 테두리 빛도 같은 모양을 따라간다.
+         */
+        private boolean installFolderMaterial() {
+            if (!folderMaterialTried) {
+                NativeTile tile = anyNativeTile();
+                if (tile == null) return false;
+                folderMaterialTried = true;
+                material.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override public void getOutline(View view, Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
+                                Math.min(view.getWidth(), view.getHeight()) * .2f);
+                    }
+                });
+                folderMaterial = tile.panelMaterial(material, null);
+                if (folderMaterial != null) {
+                    material.setClipToOutline(true);
+                    material.setBackground(folderMaterial.themeLayer() == null ? folderMaterial.baseLayer()
+                            : new LayerDrawable(new Drawable[]{folderMaterial.baseLayer(),
+                                    folderMaterial.themeLayer()}));
+                }
+            }
+            return folderMaterial != null;
+        }
+
         private void drawFallback(Canvas canvas) {
             float w = getWidth(), h = getHeight();
             if (w == 0 || h == 0) return;
@@ -3141,7 +3170,7 @@ final class TileGrid extends ViewGroup {
                 // 폴더 바탕: 반투명 유리 느낌의 둥근 사각형
                 float round = Math.min(w, h) * .2f;
                 surface.set(0.7f, 0.7f, w - .7f, h - .7f);
-                if (drawPanelMaterial(canvas, this, surface, round, 1f)) {
+                if (installFolderMaterial()) {
                     if (editing) {
                         // 편집 중에는 테두리를 살짝 보여 폴더임을 알린다.
                         paint.setStyle(Paint.Style.STROKE);
