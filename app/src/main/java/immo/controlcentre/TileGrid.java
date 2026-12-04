@@ -1428,6 +1428,8 @@ final class TileGrid extends ViewGroup {
         FolderPanel panel = openFolder;
         if (panel == null || panel.closing) return;
         panel.closing = true;
+        // 줄어들기 시작할 때 − 버튼은 바로 숨긴다(카드와 같이 줄어들며 사라지면 어색함).
+        for (TileView member : panel.members) member.removeHandle.setVisibility(GONE);
         panel.animateTo(0f, FOLDER_CLOSE_MS, this::closeFolder);
     }
 
