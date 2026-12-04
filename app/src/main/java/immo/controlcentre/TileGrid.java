@@ -1597,6 +1597,28 @@ final class TileGrid extends ViewGroup {
         return true;
     }
 
+    /** 폴더 모양을 그대로 따라가는 은은한 테두리 빛(왼쪽 위가 밝고 아래로 갈수록 옅게). */
+    private void drawSoftRim(Canvas canvas, RectF rect, float radius, Paint paint, float strength) {
+        if (rect.width() <= 0 || rect.height() <= 0) return;
+        Shader previous = paint.getShader();
+        paint.setAntiAlias(true);
+        paint.setStyle(Paint.Style.STROKE);
+        float stroke = dp(1);
+        paint.setStrokeWidth(stroke);
+        int bright = Math.min(255, Math.round(64 * strength));
+        int faint = Math.min(255, Math.round(14 * strength));
+        int lower = Math.min(255, Math.round(30 * strength));
+        paint.setShader(new LinearGradient(rect.left, rect.top, rect.right, rect.bottom,
+                new int[]{Color.argb(bright, 255, 255, 255), Color.argb(faint, 255, 255, 255),
+                        Color.argb(faint, 255, 255, 255), Color.argb(lower, 255, 255, 255)},
+                new float[]{0f, .4f, .75f, 1f}, Shader.TileMode.CLAMP));
+        float inset = stroke / 2f;
+        RectF line = new RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset);
+        canvas.drawRoundRect(line, Math.max(0, radius - inset), Math.max(0, radius - inset), paint);
+        paint.setShader(previous);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
     private int backdropBlurRadius;
     private RenderEffect backdropBlur;
 
@@ -1783,7 +1805,16 @@ final class TileGrid extends ViewGroup {
                 member.setPivotY(0);
                 addView(member, new FrameLayout.LayoutParams(Math.max(1, unit), Math.max(1, unit)));
             }
-            cardBackground = new View(getContext());
+            cardBackground = new View(getContext()) {
+                private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+                private final RectF bounds = new RectF();
+
+                @Override protected void onDraw(Canvas canvas) {
+                    bounds.set(.7f, .7f, getWidth() - .7f, getHeight() - .7f);
+                    drawSoftRim(canvas, bounds, cardRadius, rim, 1f);
+                }
+            };
+            cardBackground.setWillNotDraw(false);
             cardBackground.setOutlineProvider(new ViewOutlineProvider() {
                 @Override public void getOutline(View view, Outline outline) {
                     outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cardRadius);
@@ -1802,9 +1833,7 @@ final class TileGrid extends ViewGroup {
                 NativeTile tile = anyNativeTile();
                 cardMaterial = tile == null ? null : tile.panelMaterial(cardBackground, null);
                 if (cardMaterial != null) {
-                    Drawable material = cardMaterial.themeLayer() == null ? cardMaterial.baseLayer()
-                            : new LayerDrawable(new Drawable[]{cardMaterial.baseLayer(), cardMaterial.themeLayer()});
-                    cardBackground.setBackground(material);
+                    cardBackground.setBackground(cardMaterial.baseLayer());
                     cardBackground.setVisibility(VISIBLE);
                 }
             }
@@ -1813,6 +1842,7 @@ final class TileGrid extends ViewGroup {
             cardBackground.layout(Math.round(box.left), Math.round(box.top), Math.round(box.right),
                     Math.round(box.bottom));
             cardBackground.invalidateOutline();
+            cardBackground.invalidate();
         }
 
         void animateTo(float target, long duration, Runnable end) {
@@ -3159,9 +3189,8 @@ final class TileGrid extends ViewGroup {
                 folderMaterial = tile.panelMaterial(material, null);
                 if (folderMaterial != null) {
                     material.setClipToOutline(true);
-                    material.setBackground(folderMaterial.themeLayer() == null ? folderMaterial.baseLayer()
-                            : new LayerDrawable(new Drawable[]{folderMaterial.baseLayer(),
-                                    folderMaterial.themeLayer()}));
+                    // 테마 층(테두리 빛)은 순정 미디어 카드 모서리에 맞춰져 있어 어긋나므로 바탕 층만 쓴다.
+                    material.setBackground(folderMaterial.baseLayer());
                 }
             }
             return folderMaterial != null;
@@ -3175,14 +3204,7 @@ final class TileGrid extends ViewGroup {
                 float round = Math.min(w, h) * .2f;
                 surface.set(0.7f, 0.7f, w - .7f, h - .7f);
                 if (installFolderMaterial()) {
-                    if (editing) {
-                        // 편집 중에는 테두리를 살짝 보여 폴더임을 알린다.
-                        paint.setStyle(Paint.Style.STROKE);
-                        paint.setStrokeWidth(dp(1));
-                        paint.setColor(0x66ffffff);
-                        canvas.drawRoundRect(surface, round, round, paint);
-                        paint.setStyle(Paint.Style.FILL);
-                    }
+                    drawSoftRim(canvas, surface, round, paint, editing ? 1.6f : 1f);
                 } else {
                     drawGlass(canvas, surface, round, paint, 0f, editing);
                 }
