@@ -260,7 +260,8 @@ final class TileGrid extends ViewGroup {
             if (!enabled) view.cancelMotion();
             view.updateAccessibility();
             view.grip.setVisibility(enabled && !inFolder && !isFolder(view) ? VISIBLE : INVISIBLE);
-            view.removeHandle.setVisibility(enabled && !inFolder && view.source.removable() ? VISIBLE : GONE);
+            view.removeHandle.setVisibility(enabled && (!inFolder || view.expanded) && view.source.removable()
+                    ? VISIBLE : GONE);
             view.material.invalidate();
             view.caption.invalidate();
             view.invalidate();
@@ -1648,6 +1649,8 @@ final class TileGrid extends ViewGroup {
                 resetMemberTransforms(member);
                 // 펼친 상태에서는 그리드의 1×1 타일처럼 작은 원 + 이름으로 보인다.
                 member.expanded = true;
+                // − 버튼은 그리드와 똑같이 타일 자신의 버튼을 쓴다(타일과 함께 움직이고 커짐).
+                member.removeHandle.setVisibility(editing && member.source.removable() ? VISIBLE : GONE);
                 member.applyCompactInset();
                 member.updateTileName();
                 member.setVisibility(VISIBLE);
@@ -1800,44 +1803,10 @@ final class TileGrid extends ViewGroup {
             }
         }
 
-        @Override protected void dispatchDraw(Canvas canvas) {
-            super.dispatchDraw(canvas);
-            // 편집 중에는 각 타일 왼쪽 위에 빼기(−) 표시
-            if (!editing || progress < .98f || closing || (animator != null && animator.isRunning())) return;
-            // 일반 편집 화면과 같은 모양의 빼기 버튼(연한 원 + 짙은 가로줄)
-            float[] at = new float[2];
-            for (TileView member : members) {
-                if (member == dragging || !member.source.removable() || member.getAlpha() < 1f) continue;
-                handleCenter(member, at);
-                float x = at[0], y = at[1];
-                fill.setStyle(Paint.Style.FILL);
-                fill.setColor(0xffe6edf9);
-                canvas.drawCircle(x, y, dp(9), fill);
-                fill.setStyle(Paint.Style.STROKE);
-                fill.setColor(0xff304258);
-                fill.setStrokeWidth(dp(2));
-                fill.setStrokeCap(Paint.Cap.ROUND);
-                canvas.drawLine(x - dp(4), y, x + dp(4), y, fill);
-                fill.setStrokeCap(Paint.Cap.BUTT);
-            }
-        }
-
-        /** − 버튼 중심: 타일 동그라미의 왼쪽 위 테두리(실제로 그려진 동그라미 위치를 따라감). */
+        /** − 버튼 중심(그리드 타일과 같은 자리: 타일 왼쪽 위에서 10dp). */
         private void handleCenter(TileView member, float[] out) {
-            View circle = member.renderers[0];
-            if (circle != null && circle.isAttachedToWindow() && circle.getWidth() > 0) {
-                int[] mine = new int[2], its = new int[2];
-                getLocationOnScreen(mine);
-                circle.getLocationOnScreen(its);
-                float scale = member.getScaleX() * member.pageContent.getScaleX() * member.verticalContent.getScaleX();
-                float r = circle.getWidth() * scale / 2f;
-                float cx = its[0] - mine[0] + r, cy = its[1] - mine[1] + r;
-                out[0] = cx - r * .72f;
-                out[1] = cy - r * .72f;
-                return;
-            }
-            out[0] = member.getLeft() + member.getTranslationX() + dp(10);
-            out[1] = member.getTop() + member.getTranslationY() + dp(10);
+            out[0] = member.getLeft() + member.getTranslationX() + dp(10) * member.getScaleX();
+            out[1] = member.getTop() + member.getTranslationY() + dp(10) * member.getScaleY();
         }
 
         private int lerpColor(int a, int b, float t) {
