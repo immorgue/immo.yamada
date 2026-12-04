@@ -1108,6 +1108,7 @@ final class TileGrid extends ViewGroup {
 
     private void resetMemberTransforms(TileView member) {
         member.setAlpha(1);
+        if (member.tileNameHost != null) member.tileNameHost.setAlpha(1);
         member.setRenderEffect(null);
         member.setTranslationX(0);
         member.setTranslationY(0);
@@ -1440,9 +1441,13 @@ final class TileGrid extends ViewGroup {
         setRenderEffect(null);
         for (TileView member : List.copyOf(panel.members)) {
             if (member.owner == panel.folder && folderMembers.containsKey(panel.folder)) {
+                member.animate().cancel();
                 attachMember(panel.folder, member);
             }
         }
+        // 닫힌 패널이 (손을 뗄 때까지 남아 있어도) 폴더로 돌아간 타일 위치를 다시 건드리지 않게 한다.
+        panel.members.clear();
+        panel.retired = true;
         if (panel.forwarding && panel.getParent() != this) {
             // 끌어낸 타일의 터치가 아직 이 패널로 오므로, 손을 뗄 때까지 숨겨 두고 그리드로 넘긴다.
             panel.setVisibility(INVISIBLE);
@@ -1464,6 +1469,11 @@ final class TileGrid extends ViewGroup {
         panel.detached = true;
         if (panel.getParent() instanceof ViewGroup parent) parent.removeView(panel);
         if (liftedFolder == panel) liftedFolder = null;
+        if (folderMembers.containsKey(panel.folder)) {
+            layoutFolderMembers(panel.folder);
+            panel.folder.requestLayout();
+            panel.folder.invalidate();
+        }
     }
 
     /** 펼친 패널의 (0,0)이 그리드 좌표로 어디인지. */
@@ -1632,6 +1642,8 @@ final class TileGrid extends ViewGroup {
         boolean forwarding;
         boolean detached;
         boolean pendingRemove;
+        // 닫힌 뒤(더 이상 그리지도 배치하지도 않음)
+        boolean retired;
 
         FolderPanel(TileView folder, List<TileView> members, RectF startBox, Map<TileView, RectF> starts) {
             super(TileGrid.this.getContext());
@@ -1720,6 +1732,7 @@ final class TileGrid extends ViewGroup {
         }
 
         void applyProgress(float value) {
+            if (retired) return;
             progress = value;
             float t = Math.max(0f, Math.min(1.08f, value));
             float[] origin = panelOrigin(this);
@@ -1740,6 +1753,10 @@ final class TileGrid extends ViewGroup {
                 member.setTranslationX(lerp(fromX, endX(i), t) - member.getLeft());
                 member.setTranslationY(lerp(fromY, endY(i), t) - member.getTop());
                 member.setAlpha(fromSize <= 0 ? Math.min(1f, t * 1.6f) : 1f);
+                // 이름은 카드가 거의 펼쳐졌을 때 서서히 나타나고, 닫힐 때 먼저 서서히 사라진다.
+                if (member.tileNameHost != null) {
+                    member.tileNameHost.setAlpha(Math.max(0f, Math.min(1f, (t - .55f) / .4f)));
+                }
             }
             setFolderBackdrop(folder, Math.min(1f, Math.max(0f, value)));
             invalidate();
@@ -1748,6 +1765,7 @@ final class TileGrid extends ViewGroup {
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             super.onLayout(changed, left, top, right, bottom);
+            if (retired) return;
             computeGeometry();
             applyProgress(progress);
         }
