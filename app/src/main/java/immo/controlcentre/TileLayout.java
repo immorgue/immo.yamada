@@ -10,6 +10,9 @@ import java.util.Set;
 final class TileLayout {
     static final int COLUMNS = 4;
     static final int ROWS_PER_PAGE = 8;
+    static final int PORTRAIT_ROWS = ROWS_PER_PAGE;
+
+    static TileLayout forColumns(int columns, int rowsPerPage) { return new TileLayout(columns, rowsPerPage); }
     final int columns;
     final int rowsPerPage;
 
@@ -44,7 +47,9 @@ final class TileLayout {
 
     record Cell(Position position, Span span) {
         int column() { return position.column(); }
+        int col() { return position.column(); }
         int row() { return position.row(); }
+        int bottom() { return row() + span.rows(); }
         Cell resize(Span size) { return new Cell(position, size); }
     }
 
@@ -85,6 +90,10 @@ final class TileLayout {
         if (position == null || position.row() < 0 || position.row() >= MAX_SAVED_ROWS
                 || position.column() < 0 || position.column() >= COLUMNS) return Integer.MAX_VALUE;
         return position.row() * COLUMNS + position.column();
+    }
+
+    Cell firstFree(Span span, List<Cell> occupied) {
+        return firstFree(span, occupied, 0, MAX_SAVED_ROWS);
     }
 
     private Cell firstFree(Span span, List<Cell> occupied, int start, int rowLimit) {

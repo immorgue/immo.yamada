@@ -56,6 +56,32 @@ final class GridPreferences {
         }
     }
 
+
+    TileLayout.Cell cell(String id, int columns) {
+        TileLayout.Position position = positions.get(id);
+        TileLayout.Span span = sizes.get(id);
+        if (position == null || span == null) return null;
+        if (position.column() + span.columns() > columns || position.column() < 0 || position.row() < 0) return null;
+        return new TileLayout.Cell(position, span);
+    }
+
+    void save(List<String> ids, List<TileLayout.Cell> cells, List<Boolean> manual, int columns) {
+        Map<String, TileLayout.Cell> saved = new LinkedHashMap<>();
+        Set<String> placed = new HashSet<>();
+        for (int i = 0; i < Math.min(ids.size(), cells.size()); i++) {
+            TileLayout.Cell cell = cells.get(i);
+            if (cell == null) continue;
+            saved.put(ids.get(i), cell);
+            if (i < manual.size() && Boolean.TRUE.equals(manual.get(i))) placed.add(ids.get(i));
+        }
+        saveLayout(saved, placed);
+    }
+
+    void saveFolderCell(String id, TileLayout.Cell cell, int columns) {
+        if (cell == null) return;
+        saveLayout(Map.of(id, cell), manuallyPlaced);
+    }
+
     TileLayout.Span size(String id, TileLayout.Span fallback) {
         return sizes.getOrDefault(id, fallback);
     }
