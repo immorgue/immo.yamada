@@ -4,6 +4,7 @@ import android.content.Context;
 import android.animation.ValueAnimator;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RenderEffect;
 import android.graphics.Rect;
@@ -1679,13 +1680,7 @@ final class TileGrid extends ViewGroup {
         @Override protected void onDraw(Canvas canvas) {
             float t = Math.max(0f, Math.min(1f, progress));
             float radius = lerp(startBox.width() * .2f, dp(28), t);
-            fill.setStyle(Paint.Style.FILL);
-            fill.setColor(lerpColor(0x5a3a4658, 0x7a2c3442, t));
-            canvas.drawRoundRect(box, radius, radius, fill);
-            fill.setStyle(Paint.Style.STROKE);
-            fill.setStrokeWidth(dp(1));
-            fill.setColor(0x40e4eeff);
-            canvas.drawRoundRect(box, radius, radius, fill);
+            drawGlass(canvas, box, radius, fill, t, false);
             if (editing && t > .6f) {
                 hint.setColor((Math.round(204 * (t - .6f) / .4f) << 24) | 0xffffff);
                 hint.setTextSize(sp(12));
@@ -1860,6 +1855,35 @@ final class TileGrid extends ViewGroup {
                 }
             }
         }
+    }
+
+    /**
+     * 패널·순정 타일과 같은 무채색 반투명 유리(뒤 배경색이 그대로 비침).
+     * 위쪽이 조금 더 밝고, 테두리는 위가 밝고 아래로 갈수록 옅어진다. expand: 펼친 카드(0~1)는 조금 더 짙게.
+     */
+    private void drawGlass(Canvas canvas, RectF rect, float radius, Paint paint, float expand, boolean edit) {
+        if (rect.width() <= 0 || rect.height() <= 0) return;
+        Shader previous = paint.getShader();
+        paint.setStyle(Paint.Style.FILL);
+        // 아래 깔리는 옅은 어둠(밝은 배경에서도 카드가 떠 보이게)
+        paint.setShader(null);
+        paint.setColor(Color.argb(Math.round(18 + 22 * expand), 0, 0, 0));
+        canvas.drawRoundRect(rect, radius, radius, paint);
+        int topAlpha = Math.round(44 + 8 * expand), bottomAlpha = Math.round(20 + 6 * expand);
+        paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
+                Color.argb(topAlpha, 255, 255, 255), Color.argb(bottomAlpha, 255, 255, 255), Shader.TileMode.CLAMP));
+        canvas.drawRoundRect(rect, radius, radius, paint);
+        paint.setStyle(Paint.Style.STROKE);
+        float stroke = dp(1);
+        paint.setStrokeWidth(stroke);
+        int rimTop = edit ? 150 : 96, rimBottom = edit ? 70 : 26;
+        paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
+                Color.argb(rimTop, 255, 255, 255), Color.argb(rimBottom, 255, 255, 255), Shader.TileMode.CLAMP));
+        float inset = stroke / 2f;
+        RectF rim = new RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset);
+        canvas.drawRoundRect(rim, Math.max(0, radius - inset), Math.max(0, radius - inset), paint);
+        paint.setShader(previous);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     void mirrorVerticalRows(List<PanelAnimation.RowPose> nativeRows, float cascade) {
@@ -2839,14 +2863,7 @@ final class TileGrid extends ViewGroup {
                 // 폴더 바탕: 반투명 유리 느낌의 둥근 사각형
                 float round = Math.min(w, h) * .2f;
                 surface.set(0.7f, 0.7f, w - .7f, h - .7f);
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(0x5a3a4658);
-                canvas.drawRoundRect(surface, round, round, paint);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(1));
-                paint.setColor(editing ? 0x88e4eeff : 0x40e4eeff);
-                canvas.drawRoundRect(surface, round, round, paint);
-                paint.setStyle(Paint.Style.FILL);
+                drawGlass(canvas, surface, round, paint, 0f, editing);
                 return;
             }
             float radius = Math.min(w, h) * (.49f - .17f * Math.min(
