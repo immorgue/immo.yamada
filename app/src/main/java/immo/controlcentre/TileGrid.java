@@ -188,6 +188,13 @@ final class TileGrid extends ViewGroup {
             TileView view = tiles.get(source.id());
             if (!views.contains(view)) views.add(view);
         }
+        // 혹시 숨겨진 채 남은 타일이 없게 투명도를 되돌린다.
+        for (TileView view : tiles.values()) {
+            if (view != gesture && view.getAlpha() < 1f) {
+                view.animate().cancel();
+                view.setAlpha(1f);
+            }
+        }
         // 폴더에 들어 있는 타일은 views에서 빼고 폴더 타일로 대신한다.
         restoreFolders();
         views.sort(java.util.Comparator.comparing(view -> view.cell == null));
@@ -1680,11 +1687,8 @@ final class TileGrid extends ViewGroup {
     private void deleteFromFolder(FolderPanel panel, TileView member) {
         if (!member.source.removable()) return;
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        // 목록이 갱신될 때까지 바로 사라진 것처럼 보이게 한다(삭제가 거부되면 되돌림).
-        member.animate().alpha(0f).setDuration(120).start();
-        postDelayed(() -> {
-            if (member.owner != null && member.getAlpha() < 1f) member.animate().alpha(1f).setDuration(120).start();
-        }, 1500);
+        // 미리 투명하게 숨기지 않는다: 순정 삭제가 거부되면 타일이 목록엔 남은 채 안 보이게 될 수 있음.
+        // 순정 목록이 갱신되면(submit) 그때 실제로 빠진다.
         remove.accept(member.source.id());
     }
 
