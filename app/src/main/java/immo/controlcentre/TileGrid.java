@@ -789,7 +789,8 @@ final class TileGrid extends ViewGroup {
             dropCell = target;
         } else {
             // 다른 타일 위에 올라가면 잠깐 뒤 그 타일들을 크기에 맞게 밀어내 자리를 비운다.
-            postDelayed(previewOccupiedDrop, DROP_DWELL_MS);
+            // 폴더로 묶을 수 있는 타일 위라면 가운데까지 갈 시간을 주려고 더 오래 기다린다.
+            postDelayed(previewOccupiedDrop, mergeableAt(view, target) ? MERGEABLE_DWELL_MS : DROP_DWELL_MS);
         }
         invalidate();
     }
@@ -841,7 +842,7 @@ final class TileGrid extends ViewGroup {
     }
 
     private void previewOccupiedDrop() {
-        if (!moving || gesture == null || hoverCell == null) return;
+        if (!moving || gesture == null || hoverCell == null || mergeTarget != null) return;
         List<TileLayout.Cell> displaced = layout.afterMove(occupied, gesture.cell, hoverCell);
         if (displaced == null) {
             Log.w(ControlCentreModule.TAG, "No room to move " + gesture.source.id() + " to " + hoverCell
@@ -979,6 +980,8 @@ final class TileGrid extends ViewGroup {
     // ---- 폴더 (홈 화면 폴더처럼 1×1 타일을 2×2 칸에 묶는다) ------------------------------------
 
     private static final long MERGE_DWELL_MS = 380;
+    // 묶을 수 있는 타일 위에서는 밀어내기 전에 이만큼 기다린다(가운데로 가면 폴더로 묶임).
+    private static final long MERGEABLE_DWELL_MS = 420;
     private static final int FOLDER_BIG = 4;
     private static final int FOLDER_VISIBLE = 7;
     private final Map<String, TileView> folderViews = new LinkedHashMap<>();
@@ -1213,11 +1216,28 @@ final class TileGrid extends ViewGroup {
             if (isFolder(view)) {
                 if (frame.contains(cx, cy)) return view;
             } else if (view.source instanceof NativeTile && TileLayout.Span.SMALL.equals(view.cell.span())
-                    && Math.hypot(cx - frame.centerX(), cy - frame.centerY()) < pitch() * .32f) {
+                    && Math.hypot(cx - frame.centerX(), cy - frame.centerY()) < pitch() * .38f) {
                 return view;
             }
         }
         return null;
+    }
+
+    /** 끄는 타일이 놓일 칸에 폴더로 묶을 수 있는 타일(1×1 순정 타일이나 폴더)이 있는지. */
+    private boolean mergeableAt(TileView dragged, TileLayout.Cell target) {
+        if (target == null || !(dragged.source instanceof NativeTile)
+                || !TileLayout.Span.SMALL.equals(dragged.cell.span())) return false;
+        for (TileView view : views) {
+            if (view == dragged || view.cell == null) continue;
+            boolean overlaps = view.cell.column() < target.column() + target.span().columns()
+                    && target.column() < view.cell.column() + view.cell.span().columns()
+                    && view.cell.row() < target.row() + target.span().rows()
+                    && target.row() < view.cell.row() + view.cell.span().rows();
+            if (!overlaps) continue;
+            if (isFolder(view)) return true;
+            if (view.source instanceof NativeTile && TileLayout.Span.SMALL.equals(view.cell.span())) return true;
+        }
+        return false;
     }
 
     private void updateMergeTarget(TileView dragged) {
