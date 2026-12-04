@@ -1412,9 +1412,10 @@ final class TileGrid extends ViewGroup {
         }
         lockGesture(true);
         requestLayout();
+        // 첫 화면 배치를 기다리지 않고 바로 카드 자리를 계산해 펼치기 시작한다.
+        openFolder.computeGeometry();
         if (instant) {
-            openFolder.progress = 1f;
-            setFolderBackdrop(folder, 1f);
+            openFolder.applyProgress(1f);
         } else {
             openFolder.animateTo(1f, FOLDER_OPEN_MS, null);
         }
@@ -1435,6 +1436,7 @@ final class TileGrid extends ViewGroup {
         openFolder = null;
         panel.cancelAnimation();
         setFolderBackdrop(panel.folder, 0f);
+        setRenderEffect(null);
         for (TileView member : List.copyOf(panel.members)) {
             if (member.owner == panel.folder && folderMembers.containsKey(panel.folder)) {
                 attachMember(panel.folder, member);
@@ -1473,9 +1475,20 @@ final class TileGrid extends ViewGroup {
     }
 
     /** 펼친 정도(0~1)에 따라 나머지 타일을 흐리게·작게·투명하게 한다. */
+    private int backdropBlurRadius;
+    private RenderEffect backdropBlur;
+
     private void setFolderBackdrop(TileView folder, float progress) {
-        float radius = progress * dp(18);
-        RenderEffect blur = radius >= 1 ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL) : null;
+        int radius = Math.round(progress * dp(18));
+        if (radius != backdropBlurRadius) {
+            backdropBlurRadius = radius;
+            backdropBlur = radius >= 1 ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL) : null;
+        }
+        // 펼친 카드가 창 맨 위 레이어에 있으면 그리드 전체를 한 번에 흐린다(타일마다 흐리면 느림).
+        // 끌어낸 타일은 Pager가 그리드 바깥에서 따로 그리므로 흐려지지 않는다.
+        boolean whole = openFolder == null || openFolder.getParent() != this;
+        setRenderEffect(whole ? backdropBlur : null);
+        RenderEffect blur = whole ? null : backdropBlur;
         for (TileView view : views) {
             if (view == gesture) continue;
             if (view == folder) {
@@ -1688,12 +1701,15 @@ final class TileGrid extends ViewGroup {
         }
 
         /** 펼친 상태의 i번째 타일 왼쪽 위(패널 좌표). */
+        // 펼친 카드 안 타일 간격(그리드보다 넓게, 카드 폭에 맞춤)
+        float stepX, stepY;
+
         private float endX(int i) {
-            return contentLeft + (i % layout.columns) * pitch() * fit;
+            return contentLeft + (i % layout.columns) * stepX;
         }
 
         private float endY(int i) {
-            return endBox.top + pad() + headerHeight() + (i / layout.columns) * pitch() * fit;
+            return endBox.top + pad() + headerHeight() + (i / layout.columns) * stepY;
         }
 
         private float tileSize() {
@@ -1729,19 +1745,34 @@ final class TileGrid extends ViewGroup {
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             super.onLayout(changed, left, top, right, bottom);
+            computeGeometry();
+            applyProgress(progress);
+        }
+
+        /** 펼친 카드 위치·크기. 순정 와이파이·미디어 상세처럼 화면 양옆 같은 여백, 세로는 화면 가운데. */
+        void computeGeometry() {
             int columns = layout.columns;
             int rows = Math.max(1, (members.size() + columns - 1) / columns);
-            // 순정 와이파이·미디어 상세 카드처럼 화면 양옆에 같은 여백을 두고, 세로는 화면 가운데.
+            // 패널의 화면 위치: 아직 배치 전이면 붙은 부모의 위치(패널은 부모 왼쪽 위에 놓인다).
             int[] screen = new int[2];
-            getLocationOnScreen(screen);
+            if (isLaidOut()) {
+                getLocationOnScreen(screen);
+            } else if (getParent() instanceof View host) {
+                host.getLocationOnScreen(screen);
+            }
             android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
             int screenWidth = metrics.widthPixels;
             int screenHeight = Math.max(metrics.heightPixels, getHeight());
             float margin = screenWidth * .068f;
             float width = screenWidth - 2 * margin;
-            float natural = spanPixels(columns);
-            fit = Math.max(.5f, Math.min(1f, (width - 2 * pad()) / natural));
-            float height = rows * pitch() * fit - (tileNames ? 0 : gap * fit) + 2 * pad() + headerHeight();
+            fit = Math.max(.5f, Math.min(1f, (width - 2 * pad()) / spanPixels(columns)));
+            float tile = unit * fit;
+            // 가로 간격: 카드 폭을 고르게 나누되 그리드 간격의 1.35배까지만 넓힌다.
+            float room = (width - 2 * pad() - tile) / Math.max(1, columns - 1);
+            stepX = Math.max(pitch() * fit, Math.min(room, pitch() * fit * 1.35f));
+            stepY = Math.max(pitch() * fit, stepX * 1.06f);
+            float nameRoom = tileNames ? gap * fit + dp(4) : 0;
+            float height = (rows - 1) * stepY + tile + nameRoom + 2 * pad() + headerHeight();
             float x = margin - screen[0];
             float y = (screenHeight - height) / 2f - screen[1];
             if (getParent() == TileGrid.this) {
@@ -1749,8 +1780,7 @@ final class TileGrid extends ViewGroup {
                 y = Math.max(dp(4), Math.min(y, getHeight() - height - dp(4)));
             }
             endBox.set(x, y, x + width, y + height);
-            contentLeft = x + (width - natural * fit) / 2f;
-            applyProgress(progress);
+            contentLeft = x + (width - (columns - 1) * stepX - tile) / 2f;
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -1773,22 +1803,41 @@ final class TileGrid extends ViewGroup {
         @Override protected void dispatchDraw(Canvas canvas) {
             super.dispatchDraw(canvas);
             // 편집 중에는 각 타일 왼쪽 위에 빼기(−) 표시
-            if (!editing || progress < .9f) return;
+            if (!editing || progress < .98f || closing || (animator != null && animator.isRunning())) return;
             // 일반 편집 화면과 같은 모양의 빼기 버튼(연한 원 + 짙은 가로줄)
+            float[] at = new float[2];
             for (TileView member : members) {
                 if (member == dragging || !member.source.removable() || member.getAlpha() < 1f) continue;
-                float x = member.getLeft() + member.getTranslationX();
-                float y = member.getTop() + member.getTranslationY();
+                handleCenter(member, at);
+                float x = at[0], y = at[1];
                 fill.setStyle(Paint.Style.FILL);
                 fill.setColor(0xffe6edf9);
-                canvas.drawCircle(x + dp(10), y + dp(10), dp(9), fill);
+                canvas.drawCircle(x, y, dp(9), fill);
                 fill.setStyle(Paint.Style.STROKE);
                 fill.setColor(0xff304258);
                 fill.setStrokeWidth(dp(2));
                 fill.setStrokeCap(Paint.Cap.ROUND);
-                canvas.drawLine(x + dp(6), y + dp(10), x + dp(14), y + dp(10), fill);
+                canvas.drawLine(x - dp(4), y, x + dp(4), y, fill);
                 fill.setStrokeCap(Paint.Cap.BUTT);
             }
+        }
+
+        /** − 버튼 중심: 타일 동그라미의 왼쪽 위 테두리(실제로 그려진 동그라미 위치를 따라감). */
+        private void handleCenter(TileView member, float[] out) {
+            View circle = member.renderers[0];
+            if (circle != null && circle.isAttachedToWindow() && circle.getWidth() > 0) {
+                int[] mine = new int[2], its = new int[2];
+                getLocationOnScreen(mine);
+                circle.getLocationOnScreen(its);
+                float scale = member.getScaleX() * member.pageContent.getScaleX() * member.verticalContent.getScaleX();
+                float r = circle.getWidth() * scale / 2f;
+                float cx = its[0] - mine[0] + r, cy = its[1] - mine[1] + r;
+                out[0] = cx - r * .72f;
+                out[1] = cy - r * .72f;
+                return;
+            }
+            out[0] = member.getLeft() + member.getTranslationX() + dp(10);
+            out[1] = member.getTop() + member.getTranslationY() + dp(10);
         }
 
         private int lerpColor(int a, int b, float t) {
@@ -1810,11 +1859,12 @@ final class TileGrid extends ViewGroup {
         }
 
         private TileView removeHandleAt(float x, float y) {
+            if (!editing) return null;
+            float[] at = new float[2];
             for (TileView member : members) {
                 if (!member.source.removable()) continue;
-                float left = member.getLeft() + member.getTranslationX();
-                float top = member.getTop() + member.getTranslationY();
-                if (Math.hypot(x - (left + dp(10)), y - (top + dp(10))) <= dp(16)) return member;
+                handleCenter(member, at);
+                if (Math.hypot(x - at[0], y - at[1]) <= dp(16)) return member;
             }
             return null;
         }
@@ -1827,9 +1877,9 @@ final class TileGrid extends ViewGroup {
         /** 펼친 카드 안 손가락 위치의 칸 번호(카드 밖이면 -1). */
         private int slotAt(float x, float y) {
             if (!box.contains(x, y) || members.isEmpty()) return -1;
-            float step = pitch() * fit;
-            int column = (int) Math.floor((x - endX(0) + gap * fit / 2f) / step);
-            int row = (int) Math.floor((y - endY(0) + gap * fit / 2f) / step);
+            float half = (stepX - tileSize()) / 2f;
+            int column = (int) Math.floor((x - endX(0) + half) / stepX);
+            int row = (int) Math.floor((y - endY(0) + (stepY - tileSize()) / 2f) / stepY);
             column = Math.max(0, Math.min(layout.columns - 1, column));
             row = Math.max(0, row);
             return Math.min(members.size() - 1, row * layout.columns + column);
