@@ -2039,6 +2039,11 @@ final class TileGrid extends ViewGroup {
 
         // 편집 안내 문구 자리: 편집 여부와 관계없이 늘 같은 높이로 비워 두어
         // 편집으로 바뀔 때 카드·타일 위치가 달라지지 않게 한다.
+        // 좌우 안쪽 여백(위아래는 pad())
+        private float padX() {
+            return dp(18);
+        }
+
         private int headerHeight() {
             return dp(8);
         }
@@ -2116,9 +2121,10 @@ final class TileGrid extends ViewGroup {
         /** 펼친 카드 위치·크기. 순정 와이파이·미디어 상세처럼 화면 양옆 같은 여백, 세로는 화면 가운데. */
         void computeGeometry() {
             android.util.DisplayMetrics metricsForColumns = getResources().getDisplayMetrics();
-            float cardWidth = metricsForColumns.widthPixels * (1f - 2 * .068f);
-            // 타일은 그리드 1×1과 같은 크기·간격 그대로 두고, 카드 폭에 들어가는 만큼만 한 줄에 놓는다.
-            cols = Math.max(1, Math.min(layout.columns, (int) ((cardWidth - 2 * pad() + gap) / pitch())));
+            // 카드는 기본 폭에서 필요하면 화면 가장자리 12dp까지 넓히고, 좌우 안쪽 여백을 줄여
+            // 그리드와 같은 크기·간격으로 한 줄에 4개가 들어가게 한다. 그래도 안 되면 줄 수를 줄인다.
+            float maxCardWidth = metricsForColumns.widthPixels - 2 * dp(12);
+            cols = Math.max(1, Math.min(layout.columns, (int) ((maxCardWidth - 2 * padX() + gap) / pitch())));
             int columns = cols;
             int rows = Math.max(1, (members.size() + columns - 1) / columns);
             // 패널의 화면 위치: 아직 배치 전이면 붙은 부모의 위치(패널은 부모 왼쪽 위에 놓인다).
@@ -2131,8 +2137,9 @@ final class TileGrid extends ViewGroup {
             android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
             int screenWidth = metrics.widthPixels;
             int screenHeight = Math.max(metrics.heightPixels, getHeight());
-            float margin = screenWidth * .068f;
-            float width = screenWidth - 2 * margin;
+            float baseWidth = screenWidth * (1f - 2 * .068f);
+            float width = Math.min(maxCardWidth, Math.max(baseWidth, cols * pitch() - gap + 2 * padX()));
+            float margin = (screenWidth - width) / 2f;
             float tile = unit;
             stepX = pitch();
             stepY = pitch();
