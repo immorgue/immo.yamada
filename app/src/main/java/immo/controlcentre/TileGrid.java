@@ -1,4 +1,4 @@
-package com.mi.onextbox.lsp.controlcentre;
+package immo.controlcentre;
 
 import android.content.Context;
 import android.animation.ValueAnimator;
