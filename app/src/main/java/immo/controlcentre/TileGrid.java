@@ -1597,6 +1597,72 @@ final class TileGrid extends ViewGroup {
         return true;
     }
 
+    /** 폴더 모서리 둥글기(순정 2×2 미디어 타일처럼 크게) */
+    private static final float FOLDER_ROUND = .27f;
+
+    /**
+     * 순정 타일과 같은 연속 곡률 모서리(스쿼클). 직선에서 곡선으로 부드럽게 이어진다.
+     * smoothing 0 = 일반 둥근 사각형, 0.6 = iOS·순정 느낌.
+     */
+    static void squirclePath(Path out, RectF rect, float radius, float smoothing) {
+        out.reset();
+        float w = rect.width(), h = rect.height();
+        if (w <= 0 || h <= 0) return;
+        float r = Math.max(0f, Math.min(radius, Math.min(w, h) / 2f));
+        if (r <= 0) {
+            out.addRect(rect, Path.Direction.CW);
+            return;
+        }
+        float limit = Math.min(w, h) / 2f / r - 1f;
+        float sm = Math.max(0f, Math.min(smoothing, limit));
+        float p = (1 + sm) * r;
+        double arcMeasure = 90 * (1 - sm);
+        float arcSection = (float) (Math.sin(Math.toRadians(arcMeasure / 2)) * r * Math.sqrt(2));
+        double angleAlpha = (90 - arcMeasure) / 2;
+        float p3p4 = (float) (r * Math.tan(Math.toRadians(angleAlpha / 2)));
+        double angleBeta = 45 * sm;
+        float c = (float) (p3p4 * Math.cos(Math.toRadians(angleBeta)));
+        float d = (float) (c * Math.tan(Math.toRadians(angleBeta)));
+        float b = (p - arcSection - c - d) / 3f;
+        float a = 2 * b;
+        // 시계 방향: 오른쪽 위, 오른쪽 아래, 왼쪽 아래, 왼쪽 위
+        float[][] corners = {
+                {rect.right, rect.top, 1, 0, 0, 1},
+                {rect.right, rect.bottom, 0, 1, -1, 0},
+                {rect.left, rect.bottom, -1, 0, 0, -1},
+                {rect.left, rect.top, 0, -1, 1, 0}};
+        RectF oval = new RectF();
+        out.moveTo(rect.left + p, rect.top);
+        for (float[] k : corners) {
+            float kx = k[0], ky = k[1], ux = k[2], uy = k[3], vx = k[4], vy = k[5];
+            float sx = kx - ux * p, sy = ky - uy * p;
+            out.lineTo(sx, sy);
+            float p1x = sx + ux * (a + b + c) + vx * d, p1y = sy + uy * (a + b + c) + vy * d;
+            out.cubicTo(sx + ux * a, sy + uy * a, sx + ux * (a + b), sy + uy * (a + b), p1x, p1y);
+            float cx = kx - ux * r + vx * r, cy = ky - uy * r + vy * r;
+            oval.set(cx - r, cy - r, cx + r, cy + r);
+            float start = (float) Math.toDegrees(Math.atan2(p1y - cy, p1x - cx));
+            out.arcTo(oval, start, (float) arcMeasure, false);
+            float p2x = kx + vx * (p - (a + b + c)) - ux * d, p2y = ky + vy * (p - (a + b + c)) - uy * d;
+            out.cubicTo(p2x + ux * d + vx * c, p2y + uy * d + vy * c,
+                    p2x + ux * d + vx * (b + c), p2y + uy * d + vy * (b + c),
+                    kx + vx * p, ky + vy * p);
+        }
+        out.close();
+    }
+
+    private static void squircleOutline(View view, Outline outline, float radius) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            Path path = new Path();
+            squirclePath(path, new RectF(0, 0, view.getWidth(), view.getHeight()), radius, .6f);
+            if (!path.isEmpty()) {
+                outline.setPath(path);
+                return;
+            }
+        }
+        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+    }
+
     /** 폴더 모양을 그대로 따라가는 은은한 테두리 빛(왼쪽 위가 밝고 아래로 갈수록 옅게). */
     private void drawSoftRim(Canvas canvas, RectF rect, float radius, Paint paint, float strength) {
         if (rect.width() <= 0 || rect.height() <= 0) return;
@@ -1614,11 +1680,13 @@ final class TileGrid extends ViewGroup {
                 new float[]{0f, .4f, .75f, 1f}, Shader.TileMode.CLAMP));
         float inset = stroke / 2f;
         RectF line = new RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset);
-        canvas.drawRoundRect(line, Math.max(0, radius - inset), Math.max(0, radius - inset), paint);
+        squirclePath(rimPath, line, Math.max(0, radius - inset), .6f);
+        canvas.drawPath(rimPath, paint);
         paint.setShader(previous);
         paint.setStyle(Paint.Style.FILL);
     }
 
+    private final Path rimPath = new Path();
     private int backdropBlurRadius;
     private RenderEffect backdropBlur;
 
@@ -1817,7 +1885,7 @@ final class TileGrid extends ViewGroup {
             cardBackground.setWillNotDraw(false);
             cardBackground.setOutlineProvider(new ViewOutlineProvider() {
                 @Override public void getOutline(View view, Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cardRadius);
+                    squircleOutline(view, outline, cardRadius);
                 }
             });
             cardBackground.setClipToOutline(true);
@@ -1838,7 +1906,7 @@ final class TileGrid extends ViewGroup {
                 }
             }
             if (cardMaterial == null) return;
-            cardRadius = lerp(startBox.width() * .2f, dp(32), Math.max(0f, Math.min(1f, t)));
+            cardRadius = lerp(startBox.width() * FOLDER_ROUND, dp(36), Math.max(0f, Math.min(1f, t)));
             cardBackground.layout(Math.round(box.left), Math.round(box.top), Math.round(box.right),
                     Math.round(box.bottom));
             cardBackground.invalidateOutline();
@@ -1980,7 +2048,7 @@ final class TileGrid extends ViewGroup {
 
         @Override protected void onDraw(Canvas canvas) {
             float t = Math.max(0f, Math.min(1f, progress));
-            float radius = lerp(startBox.width() * .2f, dp(32), t);
+            float radius = lerp(startBox.width() * FOLDER_ROUND, dp(36), t);
             if (getParent() != TileGrid.this) {
                 // 화면 전체를 살짝 어둡게(순정 상세 화면처럼 뒤가 가라앉게)
                 canvas.drawColor(Color.argb(Math.round(70 * t), 0, 0, 0));
@@ -3182,8 +3250,7 @@ final class TileGrid extends ViewGroup {
                 folderMaterialTried = true;
                 material.setOutlineProvider(new ViewOutlineProvider() {
                     @Override public void getOutline(View view, Outline outline) {
-                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(),
-                                Math.min(view.getWidth(), view.getHeight()) * .2f);
+                        squircleOutline(view, outline, Math.min(view.getWidth(), view.getHeight()) * FOLDER_ROUND);
                     }
                 });
                 folderMaterial = tile.panelMaterial(material, null);
@@ -3200,8 +3267,8 @@ final class TileGrid extends ViewGroup {
             float w = getWidth(), h = getHeight();
             if (w == 0 || h == 0) return;
             if (source instanceof FolderSource) {
-                // 폴더 바탕: 반투명 유리 느낌의 둥근 사각형
-                float round = Math.min(w, h) * .2f;
+                // 폴더 바탕: 순정 2×2 타일과 같은 둥글기
+                float round = Math.min(w, h) * FOLDER_ROUND;
                 surface.set(0.7f, 0.7f, w - .7f, h - .7f);
                 if (installFolderMaterial()) {
                     drawSoftRim(canvas, surface, round, paint, editing ? 1.6f : 1f);
