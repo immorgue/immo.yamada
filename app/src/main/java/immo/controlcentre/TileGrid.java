@@ -1867,16 +1867,17 @@ final class TileGrid extends ViewGroup {
         paint.setStyle(Paint.Style.FILL);
         // 아래 깔리는 옅은 어둠(밝은 배경에서도 카드가 떠 보이게)
         paint.setShader(null);
-        paint.setColor(Color.argb(Math.round(18 + 22 * expand), 0, 0, 0));
+        // 무채색 짙은 회색 유리(예전 파란 회색과 같은 진하기, 색만 뺌)
+        paint.setColor(Color.argb(Math.round(118 + 30 * expand), 40, 40, 40));
         canvas.drawRoundRect(rect, radius, radius, paint);
-        int topAlpha = Math.round(44 + 8 * expand), bottomAlpha = Math.round(20 + 6 * expand);
+        int topAlpha = Math.round(38 + 6 * expand), bottomAlpha = Math.round(12 + 4 * expand);
         paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
                 Color.argb(topAlpha, 255, 255, 255), Color.argb(bottomAlpha, 255, 255, 255), Shader.TileMode.CLAMP));
         canvas.drawRoundRect(rect, radius, radius, paint);
         paint.setStyle(Paint.Style.STROKE);
         float stroke = dp(1);
         paint.setStrokeWidth(stroke);
-        int rimTop = edit ? 150 : 96, rimBottom = edit ? 70 : 26;
+        int rimTop = edit ? 170 : 120, rimBottom = edit ? 80 : 40;
         paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
                 Color.argb(rimTop, 255, 255, 255), Color.argb(rimBottom, 255, 255, 255), Shader.TileMode.CLAMP));
         float inset = stroke / 2f;
