@@ -5,6 +5,7 @@ import android.animation.ValueAnimator;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Path;
 import android.graphics.Paint;
 import android.graphics.RenderEffect;
 import android.graphics.Rect;
@@ -33,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1236,6 +1238,7 @@ final class TileGrid extends ViewGroup {
         folder.stop();
         folder.cancelMotion();
         views.remove(folder);
+        panelMaterials.remove(folder);
         folderMembers.remove(folder);
         folderViews.values().remove(folder);
         if (folder.getParent() instanceof ViewGroup parent) parent.removeView(folder);
@@ -1470,6 +1473,7 @@ final class TileGrid extends ViewGroup {
         // 그리드 안에 있던 패널을 떼면 터치가 그리드로 바로 넘어간다.
         panel.detached = true;
         if (panel.getParent() instanceof ViewGroup parent) parent.removeView(panel);
+        panelMaterials.remove(panel);
         if (liftedFolder == panel) liftedFolder = null;
         if (folderMembers.containsKey(panel.folder)) {
             layoutFolderMembers(panel.folder);
@@ -1488,6 +1492,54 @@ final class TileGrid extends ViewGroup {
     }
 
     /** 펼친 정도(0~1)에 따라 나머지 타일을 흐리게·작게·투명하게 한다. */
+    // 폴더·펼친 카드에 입힌 순정 패널 재질(뷰마다)
+    private final Map<View, NativeTile.PanelMaterial> panelMaterials = new IdentityHashMap<>();
+    private final Path materialClip = new Path();
+    private final Rect materialBounds = new Rect();
+
+    private NativeTile anyNativeTile() {
+        for (TileView view : views) if (view.source instanceof NativeTile tile) return tile;
+        for (List<TileView> members : folderMembers.values()) {
+            for (TileView member : members) if (member.source instanceof NativeTile tile) return tile;
+        }
+        return null;
+    }
+
+    /**
+     * 순정 패널(미디어 카드)과 같은 재질로 둥근 바탕을 그린다. 배경화면 색에 맞춰 바뀐다.
+     * 재질을 못 만들면 false(직접 그린 유리로 대신함).
+     */
+    private boolean drawPanelMaterial(Canvas canvas, View host, RectF rect, float radius, float alpha) {
+        NativeTile tile = anyNativeTile();
+        if (tile == null || rect.width() <= 0 || rect.height() <= 0) return false;
+        NativeTile.PanelMaterial material = tile.panelMaterial(host, panelMaterials.get(host));
+        if (material == null) return false;
+        panelMaterials.put(host, material);
+        int save = canvas.save();
+        try {
+            materialClip.reset();
+            materialClip.addRoundRect(rect, radius, radius, Path.Direction.CW);
+            canvas.clipPath(materialClip);
+            materialBounds.set(Math.round(rect.left), Math.round(rect.top), Math.round(rect.right),
+                    Math.round(rect.bottom));
+            int a = Math.round(255 * Math.max(0f, Math.min(1f, alpha)));
+            material.baseLayer().setBounds(materialBounds);
+            material.baseLayer().setAlpha(a);
+            material.baseLayer().draw(canvas);
+            if (material.themeLayer() != null) {
+                material.themeLayer().setBounds(materialBounds);
+                material.themeLayer().setAlpha(a);
+                material.themeLayer().draw(canvas);
+            }
+        } catch (RuntimeException error) {
+            panelMaterials.remove(host);
+            canvas.restoreToCount(save);
+            return false;
+        }
+        canvas.restoreToCount(save);
+        return true;
+    }
+
     private int backdropBlurRadius;
     private RenderEffect backdropBlur;
 
@@ -1813,7 +1865,7 @@ final class TileGrid extends ViewGroup {
                 // 화면 전체를 살짝 어둡게(순정 상세 화면처럼 뒤가 가라앉게)
                 canvas.drawColor(Color.argb(Math.round(70 * t), 0, 0, 0));
             }
-            drawGlass(canvas, box, radius, fill, t, false);
+            if (!drawPanelMaterial(canvas, this, box, radius, 1f)) drawGlass(canvas, box, radius, fill, t, false);
             if (editing && t > .6f) {
                 hint.setColor((Math.round(204 * (t - .6f) / .4f) << 24) | 0xffffff);
                 hint.setTextSize(sp(12));
@@ -2997,7 +3049,18 @@ final class TileGrid extends ViewGroup {
                 // 폴더 바탕: 반투명 유리 느낌의 둥근 사각형
                 float round = Math.min(w, h) * .2f;
                 surface.set(0.7f, 0.7f, w - .7f, h - .7f);
-                drawGlass(canvas, surface, round, paint, 0f, editing);
+                if (drawPanelMaterial(canvas, this, surface, round, 1f)) {
+                    if (editing) {
+                        // 편집 중에는 테두리를 살짝 보여 폴더임을 알린다.
+                        paint.setStyle(Paint.Style.STROKE);
+                        paint.setStrokeWidth(dp(1));
+                        paint.setColor(0x66ffffff);
+                        canvas.drawRoundRect(surface, round, round, paint);
+                        paint.setStyle(Paint.Style.FILL);
+                    }
+                } else {
+                    drawGlass(canvas, surface, round, paint, 0f, editing);
+                }
                 return;
             }
             float radius = Math.min(w, h) * (.49f - .17f * Math.min(
