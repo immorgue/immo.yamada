@@ -1719,6 +1719,25 @@ final class TileGrid extends ViewGroup {
     }
 
     private final Path rimPath = new Path();
+    private final Rect materialPadding = new Rect();
+
+    /**
+     * 순정 재질 바탕을 뷰 전체가 꽉 차게 그린다. 재질은 자기 테두리 안쪽으로 조금 들여 그리므로
+     * 여백만큼(최소 8dp) 바깥으로 키워 그리고, 넘친 부분은 뷰의 외곽선이 잘라 낸다.
+     */
+    private void drawMaterialFilled(Canvas canvas, Drawable drawable, float width, float height) {
+        if (drawable == null || width <= 0 || height <= 0) return;
+        materialPadding.setEmpty();
+        drawable.getPadding(materialPadding);
+        android.graphics.Insets optical = drawable.getOpticalInsets();
+        int extra = dp(8);
+        int left = Math.max(extra, Math.max(materialPadding.left, optical.left));
+        int top = Math.max(extra, Math.max(materialPadding.top, optical.top));
+        int right = Math.max(extra, Math.max(materialPadding.right, optical.right));
+        int bottom = Math.max(extra, Math.max(materialPadding.bottom, optical.bottom));
+        drawable.setBounds(-left, -top, Math.round(width) + right, Math.round(height) + bottom);
+        drawable.draw(canvas);
+    }
 
     /** 주어진 모양 그대로 은은한 테두리 빛(바깥 절반은 외곽선에 잘리므로 2배 굵기). */
     private void drawRimPath(Canvas canvas, Path shape, RectF bounds, Paint paint, float strength) {
@@ -1927,7 +1946,12 @@ final class TileGrid extends ViewGroup {
                 private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
                 private final RectF bounds = new RectF();
 
+                @Override protected boolean verifyDrawable(Drawable who) {
+                    return super.verifyDrawable(who) || (cardMaterial != null && who == cardMaterial.baseLayer());
+                }
+
                 @Override protected void onDraw(Canvas canvas) {
+                    if (cardMaterial != null) drawMaterialFilled(canvas, cardMaterial.baseLayer(), getWidth(), getHeight());
                     bounds.set(.7f, .7f, getWidth() - .7f, getHeight() - .7f);
                     drawSoftRim(canvas, bounds, cardRadius, rim, 1f);
                 }
@@ -1951,7 +1975,7 @@ final class TileGrid extends ViewGroup {
                 NativeTile tile = anyNativeTile();
                 cardMaterial = tile == null ? null : tile.panelMaterial(cardBackground, null);
                 if (cardMaterial != null) {
-                    cardBackground.setBackground(cardMaterial.baseLayer());
+                    cardBackground.setClipToOutline(true);
                     cardBackground.setVisibility(VISIBLE);
                 }
             }
@@ -2841,6 +2865,11 @@ final class TileGrid extends ViewGroup {
                 @Override protected void onDraw(Canvas canvas) {
                     if (nativeView == null) drawFallback(canvas);
                 }
+
+                // 직접 그리는 순정 재질이 바뀌면(배경 색 변화 등) 다시 그리게 한다.
+                @Override protected boolean verifyDrawable(Drawable who) {
+                    return super.verifyDrawable(who) || (folderMaterial != null && who == folderMaterial.baseLayer());
+                }
             };
             material.setWillNotDraw(false);
             verticalContent.addView(material, new FrameLayout.LayoutParams(-1, -1));
@@ -3311,9 +3340,9 @@ final class TileGrid extends ViewGroup {
                 });
                 folderMaterial = tile.panelMaterial(material, null);
                 if (folderMaterial != null) {
+                    // 외곽선으로 자르고, 바탕 층은 drawFallback에서 외곽선보다 넉넉히 크게 그린다.
+                    // (재질이 자기 안쪽으로 들여 그려서 폴더 안에 또 하나의 둥근 사각형이 생기던 문제)
                     material.setClipToOutline(true);
-                    // 테마 층(테두리 빛)은 순정 미디어 카드 모서리에 맞춰져 있어 어긋나므로 바탕 층만 쓴다.
-                    material.setBackground(folderMaterial.baseLayer());
                 }
             }
             return folderMaterial != null;
@@ -3327,6 +3356,7 @@ final class TileGrid extends ViewGroup {
                 float round = Math.min(w, h) * FOLDER_ROUND;
                 surface.set(0.7f, 0.7f, w - .7f, h - .7f);
                 if (installFolderMaterial()) {
+                    drawMaterialFilled(canvas, folderMaterial.baseLayer(), w, h);
                     if (stockOutline != null && outlinePath(material, stockOutline, stockRim)) {
                         drawRimPath(canvas, stockRim, surface, paint, editing ? 1.6f : 1f);
                     } else {
