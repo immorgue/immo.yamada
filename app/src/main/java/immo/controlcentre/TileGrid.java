@@ -1613,7 +1613,8 @@ final class TileGrid extends ViewGroup {
         }
 
         private float pad() {
-            return dp(16);
+            // 카드 안쪽 여백을 줄여 펼친 타일이 그리드 타일과 거의 같은 크기가 되게 한다.
+            return dp(10);
         }
 
         private int headerHeight() {
@@ -1668,7 +1669,7 @@ final class TileGrid extends ViewGroup {
             int columns = layout.columns;
             int rows = Math.max(1, (members.size() + columns - 1) / columns);
             float natural = spanPixels(columns) + 2 * pad();
-            fit = Math.min(1f, (getWidth() - 2f * dp(10)) / natural);
+            fit = Math.min(1f, (getWidth() - 2f * dp(2)) / natural);
             float width = natural * fit;
             float height = (rows * pitch() - (tileNames ? 0 : gap) + 2 * pad()) * fit + headerHeight();
             float x = (getWidth() - width) / 2f;
