@@ -7,6 +7,9 @@ import android.graphics.HardwareRenderer;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RenderNode;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.hardware.HardwareBuffer;
 import android.media.Image;
 import android.media.ImageReader;
@@ -14,7 +17,9 @@ import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.List;
@@ -70,7 +75,7 @@ final class NativePluginTile implements TileSource {
                         gridData.getMethod("getUniqueId"), size, size.getReturnType().getMethod("getColSpan"),
                         size.getReturnType().getMethod("getRowSpan"), holder, container,
                         recycler.getMethod("findViewHolderForItemId", long.class), holder.getMethod("getItemId"),
-                        recommended, isEditing, setEditing, personalSize, Sizing.resolve(loader, plugin, gridData),
+                        recommended, isEditing, setEditing, personalSize, Sizing.resolve(loader, plugin, holder, gridData),
                         CardMetrics.resolve(loader, holder));
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 Log.d(ControlCentreModule.TAG, "Stock plug-in tile host unavailable", unavailable);
@@ -108,12 +113,31 @@ final class NativePluginTile implements TileSource {
         }
     }
 
-    private record Sizing(Method validSizes, Method apply, Constructor<?> span) {
-        static Sizing resolve(ClassLoader loader, Class<?> plugin, Class<?> gridData) {
+    private record Sizing(Method validSizes, Method apply, Constructor<?> span,
+                          Method holderApply, Field holderSpanField) {
+        static Sizing resolve(ClassLoader loader, Class<?> plugin, Class<?> holder, Class<?> gridData) {
             try {
                 Class<?> span = loader.loadClass("com.android.systemui.plugins.qs.SpanSizeInPlugin");
+                Method holderApply = null;
+                for (String name : new String[]{"setNewSize", "updateSpanSize", "setSpanSize", "onSizeChanged"}) {
+                    try {
+                        holderApply = holder.getMethod(name, span);
+                        break;
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+                Field holderSpanField = null;
+                for (Class<?> type = holder; type != null && holderSpanField == null; type = type.getSuperclass()) {
+                    for (Field field : type.getDeclaredFields()) {
+                        if (field.getType() == span) {
+                            field.setAccessible(true);
+                            holderSpanField = field;
+                            break;
+                        }
+                    }
+                }
                 return new Sizing(gridData.getMethod("getAllValidSize"), plugin.getMethod("setNewSize", span),
-                        span.getConstructor(int.class, int.class));
+                        span.getConstructor(int.class, int.class), holderApply, holderSpanField);
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 return null;
             }
@@ -431,11 +455,16 @@ final class NativePluginTile implements TileSource {
             }
             float scaleX = width / (float) Math.max(1, nativeWidth);
             float scaleY = height / (float) Math.max(1, nativeHeight);
-            // Never stretch the stock card: when its proportions differ from this cell, keep the width fit
-            // and let the card lay itself out for the cell's own height.
-            if (width > 0 && height > 0 && Math.abs(scaleX / Math.max(scaleY, 1e-3f) - 1f) > .08f) {
-                nativeHeight = Math.max(1, Math.round(height / scaleX));
-                scaleY = scaleX;
+            // Keep uniform aspect ratio so stock cards and circular indicators never stretch or clip vertically.
+            if (width > 0 && height > 0 && Math.abs(scaleX / Math.max(scaleY, 1e-3f) - 1f) > .05f) {
+                float uniform = Math.min(scaleX, scaleY);
+                if (uniform >= 1f) {
+                    nativeWidth = width;
+                    nativeHeight = height;
+                    scaleX = scaleY = 1f;
+                } else {
+                    scaleX = scaleY = uniform;
+                }
             }
             tile.measure(MeasureSpec.makeMeasureSpec(nativeWidth, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(nativeHeight, MeasureSpec.EXACTLY));
@@ -443,12 +472,16 @@ final class NativePluginTile implements TileSource {
             tile.setPivotY(0);
             tile.setScaleX(scaleX);
             tile.setScaleY(scaleY);
+            tile.setTranslationX((width - nativeWidth * scaleX) / 2f);
+            tile.setTranslationY((height - nativeHeight * scaleY) / 2f);
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             super.onLayout(changed, left, top, right, bottom);
+            if (tile == null) return;
+            normalizeCardChildren(tile);
             CardMetrics metrics = api.cardMetrics();
-            if (tile == null || owner == null || metrics == null) return;
+            if (owner == null || metrics == null) return;
             try {
                 Object result = metrics.card().invoke(owner, 0);
                 if (!(result instanceof View child)) return;
@@ -471,6 +504,35 @@ final class NativePluginTile implements TileSource {
             }
         }
 
+        private void normalizeCardChildren(View root) {
+            if (root instanceof ImageView image && image.getScaleType() == ImageView.ScaleType.FIT_XY) {
+                image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            }
+            int width = root.getWidth(), height = root.getHeight();
+            if (width > 0 && height > 0 && width > height * 1.15f) {
+                fixStretchedOval(root.getBackground(), height / 2f);
+            }
+            if (root instanceof ViewGroup group) {
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    View child = group.getChildAt(i);
+                    if (child.getVisibility() != GONE) normalizeCardChildren(child);
+                }
+            }
+        }
+
+        private void fixStretchedOval(Drawable drawable, float radius) {
+            if (drawable instanceof GradientDrawable gradient) {
+                if (gradient.getShape() == GradientDrawable.OVAL) {
+                    gradient.setShape(GradientDrawable.RECTANGLE);
+                    gradient.setCornerRadius(radius);
+                }
+            } else if (drawable instanceof LayerDrawable layers) {
+                for (int i = 0; i < layers.getNumberOfLayers(); i++) {
+                    fixStretchedOval(layers.getDrawable(i), radius);
+                }
+            }
+        }
+
         private void syncSize() {
             if (tile == null || requestedSize.equals(appliedSize) || api.sizing() == null) return;
             applySize(requestedSize);
@@ -481,7 +543,16 @@ final class NativePluginTile implements TileSource {
         private void applySize(TileLayout.Span size) {
             try {
                 Sizing sizing = api.sizing();
-                sizing.apply().invoke(plugin, sizing.span().newInstance(size.columns(), size.rows()));
+                Object nativeSpan = sizing.span().newInstance(size.columns(), size.rows());
+                sizing.apply().invoke(plugin, nativeSpan);
+                if (owner != null) {
+                    if (sizing.holderSpanField() != null) {
+                        sizing.holderSpanField().set(owner, nativeSpan);
+                    }
+                    if (sizing.holderApply() != null) {
+                        sizing.holderApply().invoke(owner, nativeSpan);
+                    }
+                }
                 appliedSize = size;
             } catch (ReflectiveOperationException | RuntimeException unavailable) {
                 Log.w(ControlCentreModule.TAG, "Unable to resize the stock plug-in tile", unavailable);
@@ -519,6 +590,7 @@ final class NativePluginTile implements TileSource {
                     if (api.isEditing() != null && Boolean.TRUE.equals(api.isEditing().invoke(holder))) {
                         api.setEditing().invoke(holder, false);
                     }
+                    if (api.sizing() != null) applySize(requestedSize);
                     syncSize();
                 }
             } catch (ReflectiveOperationException | RuntimeException unavailable) {
@@ -574,6 +646,8 @@ final class NativePluginTile implements TileSource {
             nativeView.setScaleY(stockScaleY);
             nativeView.setPivotX(stockPivotX);
             nativeView.setPivotY(stockPivotY);
+            nativeView.setTranslationX(0);
+            nativeView.setTranslationY(0);
             MOUNTED_HOLDERS.remove(owner);
             if (nativeView.getParent() == this) removeView(nativeView);
             try {
