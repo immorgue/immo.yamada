@@ -693,4 +693,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             return true;
         }
     }
+
+    /** 순정 상세 창 애니메이션의 기준 뷰: 그리드에서 보이는 타일(없으면 null). */
+    View dialogAnchor(View stock, String spec) { return grid.dialogAnchor(stock, spec); }
 }
