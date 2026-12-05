@@ -14,7 +14,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.IdentityHashMap;
-import java.util.WeakHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -29,9 +28,8 @@ final class NativeTile implements TileSource {
         final Constructor<?> iconView, compactView, wideView, largeView;
         private final RingerViews ringer;
         final Method spanSize, init, setStateImmediately, onStateChanged, onRecycle;
-        final Method tileIcon, iconImage, clickExpandable, expandableView;
+        final Method tileIcon, iconImage;
         final SquareMaterial squareMaterial;
-        final NativeOutline outline;
         final Object expandableFactory;
         final Object spans;
         final Field label, importantLabel, secondary, stateDescription, vendorDescription, state, icon, iconSupplier;
@@ -92,8 +90,6 @@ final class NativeTile implements TileSource {
             }
             iconView = iconConstructor;
             tileIcon = base.getMethod("getIconView");
-            clickExpandable = base.getMethod("getClickExpandView");
-            expandableView = expandable.getMethod("getView");
             iconImage = iconClass.getMethod("getIconView");
             compactView = loader.loadClass(base.getName() + "OneXOne").getConstructor(Context.class, iconType, labelType);
             Class<?> wide = loader.loadClass(base.getName() + "TwoXOne");
@@ -114,7 +110,6 @@ final class NativeTile implements TileSource {
                 Log.d(ControlCentreModule.TAG, "Native three-stage ringer view is unavailable", unavailable);
             }
             ringer = threeStage;
-            outline = NativeOutline.resolve(loader, base);
             squareMaterial = SquareMaterial.resolve(loader, base);
             init = base.getMethod("init", tile);
             setStateImmediately = base.getMethod("setStateImmediately", tileState);
@@ -155,16 +150,6 @@ final class NativeTile implements TileSource {
                 return null;
             }
         }
-
-        View dialogAnchor(View renderer) {
-            try {
-                if (!clickExpandable.getDeclaringClass().isInstance(renderer)) return renderer;
-                Object expandable = clickExpandable.invoke(renderer);
-                return expandable == null ? renderer : (View) expandableView.invoke(expandable);
-            } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                return renderer;
-            }
-        }
     }
 
     private record RingerViews(Constructor<?> icon, Constructor<?> tile, Method image, Method positionIndicator) {
@@ -193,8 +178,7 @@ final class NativeTile implements TileSource {
     private final Handler main = new Handler(Looper.getMainLooper());
     private Consumer<State> observer;
     private Object callback;
-    private int generation;
-    private record SquareMaterial(
+    record SquareMaterial(
             Method transitionDrawable, Method pathProvider, Method setPathProvider, Method invalidatePath,
             Method mediaRadius, Method mediaValue, Object mediaOutline, Object mediaBackground,
             Object mediaTheme, Method buildMaterial, Method backgroundView, Method backgroundLayer,
@@ -237,114 +221,43 @@ final class NativeTile implements TileSource {
     }
 
     private record MediaMaterial(Object base, Object theme, Drawable baseLayer, Drawable themeLayer) {}
-    private final Map<View, MediaMaterial> squareMaterials = new IdentityHashMap<>();
 
-    static final class NativeOutline {
-        private record Override(Object stock, Object custom, float radius) {}
+    /** 순정 패널(미디어 카드) 재질: 배경화면 색에 맞춰 바뀌는 바탕 + 테마 층. */
+    record PanelMaterial(Object base, Object theme, Drawable baseLayer, Drawable themeLayer) {}
 
-        private final Method transition, backgroundView, getPath, setPath, invalidatePath, radius, weight;
-        private final Method mediaCornerParams;
-        private final Object mediaOutlineFlow;
-        private final Method outlineValue;
-        private final Constructor<?> rounded;
-        private final Map<Drawable, Override> overrides = new WeakHashMap<>();
-        private final Map<Drawable, Object> synchronizedPaths = new WeakHashMap<>();
-
-        private NativeOutline(ClassLoader loader, Class<?> base) throws ReflectiveOperationException {
-            transition = base.getMethod("getTransitionDrawable");
-            backgroundView = base.getMethod("getBg");
-            Class<?> outline = loader.loadClass("com.oplusos.systemui.common.outline.CornerOutlineProvider");
-            Class<?> pathDrawable = loader.loadClass("com.oplusos.systemui.common.outline.PathCornerDrawable");
-            getPath = pathDrawable.getMethod("getPathProvider");
-            setPath = pathDrawable.getMethod("setPathProvider", outline);
-            invalidatePath = pathDrawable.getMethod("invalidatePath");
-            radius = outline.getMethod("getCornerRadius", Drawable.class);
-            weight = outline.getMethod("getCornerWeight", Drawable.class);
-            rounded = loader.loadClass("com.oplusos.systemui.common.outline.RoundRectOutlineProvider")
-                    .getConstructor(float.class, Float.class);
-            Method cornerParams = null;
-            try {
-                cornerParams = loader.loadClass("com.oplus.systemui.qs.media.multilight.OplusQsMediaBackgroundDrawable")
-                        .getMethod("setCornerParams", float.class, Float.class);
-            } catch (ReflectiveOperationException | LinkageError unavailable) {
-                // Some releases update the artwork light from the path provider itself.
-            }
-            mediaCornerParams = cornerParams;
-            Object mediaOutline = null;
-            Method value = null;
-            try {
-                Class<?> pool = loader.loadClass("com.oplus.systemui.qs.base.res.SepQSResPool");
-                Method getter = pool.getMethod("getMediaPanelOutline");
-                mediaOutline = getter.invoke(pool.getField("INSTANCE").get(null));
-                value = getter.getReturnType().getMethod("getValue");
-            } catch (ReflectiveOperationException | LinkageError unavailable) {
-                // A fixed-radius provider is available even without the media resource pool.
-            }
-            mediaOutlineFlow = mediaOutline;
-            outlineValue = value;
-        }
-
-        static NativeOutline resolve(ClassLoader loader, Class<?> base) {
-            try {
-                return new NativeOutline(loader, base);
-            } catch (ReflectiveOperationException | LinkageError unavailable) {
-                Log.d(ControlCentreModule.TAG, "Native tile radius is unavailable", unavailable);
-                return null;
-            }
-        }
-
-        float apply(Object drawable, float requested, float fallback) throws ReflectiveOperationException {
-            return apply(drawable, requested, fallback, false);
-        }
-
-        float apply(Object drawable, float requested, float fallback, boolean square)
-                throws ReflectiveOperationException {
-            if (!(drawable instanceof Drawable target)) return fallback;
-            Object current = getPath.invoke(target);
-            Override saved = overrides.get(target);
-            Object stock = saved != null && saved.custom() == current ? saved.stock() : current;
-            if (requested < 0 && square) {
-                float half = Math.min(target.getBounds().width(), target.getBounds().height()) / 2f;
-                float nativeRadius = stock == null ? 0 : (float) radius.invoke(stock, target);
-                if (half > 0 && (nativeRadius <= 0 || nativeRadius >= half - .5f)) {
-                    Object media = outlineValue == null ? null : outlineValue.invoke(mediaOutlineFlow);
-                    float mediaRadius = media == null ? 0 : (float) radius.invoke(media, target);
-                    requested = mediaRadius > 0 && mediaRadius < half - .5f ? mediaRadius : fallback;
-
-                }
-            }
-            if (requested < 0) {
-                overrides.remove(target);
-                if (stock != current) set(target, stock);
-                else if (stock != null && synchronizedPaths.get(target) != stock) synchronize(target, stock);
-                return stock == null ? fallback : (float) radius.invoke(stock, target);
-            }
-            if (saved != null && saved.custom() == current && Math.abs(saved.radius() - requested) < .1f) {
-                return requested;
-            }
-            Float smoothness = stock == null ? null : (Float) weight.invoke(stock, target);
-            if (smoothness == null) smoothness = 3f;
-            Object custom = rounded.newInstance(requested, smoothness);
-            set(target, custom);
-            overrides.put(target, new Override(stock, custom, requested));
-            return requested;
-        }
-
-        private void set(Drawable target, Object provider) throws ReflectiveOperationException {
-            setPath.invoke(target, provider);
-            synchronize(target, provider);
-        }
-
-        private void synchronize(Drawable target, Object provider) throws ReflectiveOperationException {
-            invalidatePath.invoke(target);
-            if (provider != null && mediaCornerParams != null
-                    && mediaCornerParams.getDeclaringClass().isInstance(target)) {
-                mediaCornerParams.invoke(target, radius.invoke(provider, target), weight.invoke(provider, target));
-            }
-            synchronizedPaths.put(target, provider);
-            target.invalidateSelf();
+    /** 순정 미디어 타일이 쓰는 모서리 모양(외곽선). 없으면 null. */
+    android.view.ViewOutlineProvider panelOutline() {
+        SquareMaterial style = api.squareMaterial;
+        if (style == null) return null;
+        try {
+            Object outline = style.mediaValue.invoke(style.mediaOutline);
+            return outline instanceof android.view.ViewOutlineProvider provider ? provider : null;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            return null;
         }
     }
+
+    /** 아무 뷰(폴더·펼친 카드)에 순정 패널 재질을 만든다. 테마가 그대로면 이전 것을 그대로 쓴다. */
+    PanelMaterial panelMaterial(View host, PanelMaterial previous) {
+        SquareMaterial style = api.squareMaterial;
+        if (style == null) return null;
+        try {
+            Object base = style.mediaValue.invoke(style.mediaBackground);
+            Object theme = style.mediaValue.invoke(style.mediaTheme);
+            if (previous != null && previous.base() == base && previous.theme() == theme) return previous;
+            Drawable baseLayer = style.material(base, host, true);
+            if (baseLayer == null) return null;
+            Drawable themeLayer = style.material(theme, host, false);
+            baseLayer.setCallback(host);
+            if (themeLayer != null) themeLayer.setCallback(host);
+            return new PanelMaterial(base, theme, baseLayer, themeLayer);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            Log.w(ControlCentreModule.TAG, "Unable to build the panel material", error);
+            return null;
+        }
+    }
+    private final Map<View, MediaMaterial> squareMaterials = new IdentityHashMap<>();
+    private int generation;
 
     NativeTile(Api api, String id, Context context, Object tile) {
         this.api = api;
@@ -365,8 +278,6 @@ final class NativeTile implements TileSource {
     @Override public boolean nativeTouch(TileLayout.Span span) { return true; }
     @Override public View resizeContent(View view) { return api.resizeContent(view); }
 
-    View dialogAnchor(View view) { return api.dialogAnchor(view); }
-
     boolean isThreeStageRinger() { return threeStageRinger; }
 
     boolean isThreeStageView(View view) {
@@ -381,40 +292,7 @@ final class NativeTile implements TileSource {
         }
     }
 
-    float cornerRadius(View renderer, float requested, float fallback, boolean square) {
-        if (api.outline == null) return requested < 0 ? fallback : requested;
-        try {
-            Drawable shape = (Drawable) api.outline.transition.invoke(renderer);
-            View background = (View) api.outline.backgroundView.invoke(renderer);
-            if (background.getWidth() > 0 && background.getHeight() > 0) {
-                if (shape.getBounds().isEmpty()) {
-                    shape.setBounds(0, 0, background.getWidth(), background.getHeight());
-                }
-                if (square) fallback = updateSquareMaterial(renderer, fallback);
-            }
-            return api.outline.apply(shape, requested, fallback, square);
-        } catch (ReflectiveOperationException | RuntimeException unavailable) {
-            return requested < 0 ? fallback : requested;
-        }
-    }
-
-    View createSquareSurface() {
-        if (api.squareMaterial == null || api.outline == null) return null;
-        try {
-            View surface = api.createTemplate(context, TileLayout.Span.LARGE);
-            Object icon = api.tileIcon.invoke(surface);
-            if (icon instanceof View view) view.setVisibility(View.INVISIBLE);
-            surface.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            return surface;
-        } catch (ReflectiveOperationException | RuntimeException unavailable) {
-            Log.d(ControlCentreModule.TAG, "Stock folder surface unavailable", unavailable);
-            return null;
-        }
-    }
-
-    void releaseSquareSurface(View surface) { squareMaterials.remove(surface); }
-
-    private float updateSquareMaterial(View renderer, float fallbackRadius) {
+    float updateSquareMaterial(View renderer, float fallbackRadius) {
         SquareMaterial style = api.squareMaterial;
         if (style == null) return fallbackRadius;
         try {
@@ -531,18 +409,24 @@ final class NativeTile implements TileSource {
         try {
             Object state = api.getState.invoke(tile);
             if (state == null) return;
-            CharSequence label = readLabel(state);
-            CharSequence status = (CharSequence) api.secondary.get(state);
-            if (TextUtils.isEmpty(status)) status = (CharSequence) api.vendorDescription.get(state);
-            if (TextUtils.isEmpty(status)) status = (CharSequence) api.stateDescription.get(state);
+            CharSequence label = (CharSequence) api.importantLabel.get(state);
+            if (TextUtils.isEmpty(label)) label = (CharSequence) api.label.get(state);
+            if (TextUtils.isEmpty(label)) label = (CharSequence) api.getLabel.invoke(tile);
             int value = api.state.getInt(state);
-            if (TextUtils.isEmpty(status)
-                    && (value == 0 || (api.toggleable != null && api.toggleable.getBoolean(state)) || api.toggleState.isInstance(state))) {
-                status = switch (value) {
-                    case 0 -> localized(context, "Unavailable", "Недоступно");
-                    case 2, 101 -> localized(context, "On", "Вкл.");
-                    default -> localized(context, "Off", "Выкл.");
-                };
+            boolean toggle = (api.toggleable != null && api.toggleable.getBoolean(state))
+                    || api.toggleState.isInstance(state);
+            boolean active = value == 2 || value == 101;
+            CharSequence status = (CharSequence) api.secondary.get(state);
+            // Like the stock panel: an off toggle shows no caption. labelDesc and stateDescription are
+            // accessibility strings, so they are only a fallback while the tile is on or not a toggle.
+            if (TextUtils.isEmpty(status) && (active || !toggle)) {
+                status = (CharSequence) api.vendorDescription.get(state);
+                if (TextUtils.isEmpty(status)) status = (CharSequence) api.stateDescription.get(state);
+            }
+            if (TextUtils.isEmpty(status)) {
+                if (value == 0) status = unavailableText(context);
+                else if (active && toggle) status = onText(context);
+                // An off toggle stays empty.
             }
             Object icon = api.icon.get(state);
             Supplier<?> supplier = (Supplier<?>) api.iconSupplier.get(state);
@@ -564,34 +448,54 @@ final class NativeTile implements TileSource {
         }
     }
 
-    CharSequence currentLabel() {
-        try {
-            return readLabel(api.getState.invoke(tile));
-        } catch (ReflectiveOperationException | RuntimeException unavailable) {
-            return null;
-        }
-    }
-
-    private CharSequence readLabel(Object state) throws ReflectiveOperationException {
-        if (state != null) {
-            CharSequence label = (CharSequence) api.importantLabel.get(state);
-            if (TextUtils.isEmpty(label)) label = (CharSequence) api.label.get(state);
-            if (!TextUtils.isEmpty(label)) return label;
-        }
-        return (CharSequence) api.getLabel.invoke(tile);
-    }
-
     @Override public void click(View view) { invoke(api.click, view); }
     @Override public void longClick(View view) { invoke(api.longClick, view); }
     @Override public void secondaryClick(View view) { invoke(api.secondaryClick, view); }
 
     private void invoke(Method action, View view) {
         try {
-            Object anchor = api.clickExpandable.getDeclaringClass().isInstance(view)
-                    ? api.clickExpandable.invoke(view) : null;
-            action.invoke(tile, anchor != null ? anchor : api.fromView.invoke(api.expandableFactory, view));
+            action.invoke(tile, api.fromView.invoke(api.expandableFactory, view));
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.w(ControlCentreModule.TAG, "System tile action failed", error);
+        }
+    }
+
+    private static String language(Context context) {
+        return context.getResources().getConfiguration().getLocales().get(0).getLanguage();
+    }
+
+    /** "On" caption for an active toggle: a built-in table first, then the system's own string. */
+    private static String onText(Context context) {
+        switch (language(context)) {
+            case "ko": return "켬";
+            case "ru": return "Вкл.";
+            case "en": return "On";
+            default: break;
+        }
+        android.content.res.Resources resources = context.getResources();
+        String[][] candidates = {
+                {"android", "switch_bar_on"},
+                {context.getPackageName(), "switch_bar_on"},
+                {"android", "capital_on"},
+        };
+        for (String[] candidate : candidates) {
+            int id = resources.getIdentifier(candidate[1], "string", candidate[0]);
+            if (id == 0) continue;
+            try {
+                String text = resources.getString(id);
+                if (!TextUtils.isEmpty(text)) return text;
+            } catch (android.content.res.Resources.NotFoundException missing) {
+                // Try the next candidate.
+            }
+        }
+        return "On";
+    }
+
+    private static String unavailableText(Context context) {
+        switch (language(context)) {
+            case "ko": return "사용할 수 없음";
+            case "ru": return "Недоступно";
+            default: return "Unavailable";
         }
     }
 
