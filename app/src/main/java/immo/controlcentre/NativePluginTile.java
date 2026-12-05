@@ -1,4 +1,5 @@
 package immo.controlcentre;
+
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -10,13 +11,10 @@ import android.hardware.HardwareBuffer;
 import android.media.Image;
 import android.media.ImageReader;
 import android.util.Log;
-import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.List;
@@ -33,22 +31,15 @@ final class NativePluginTile implements TileSource {
     }
 
     record Api(Class<?> plugin, Method spec, Method label, Method itemId, Method size,
-               Method columns, Method rows, Class<?> holder, Method container, Field itemView,
+               Method columns, Method rows, Class<?> holder, Method container,
                Method findHolder, Method holderId, Method recommended, Method isEditing, Method setEditing,
-               Method setListening, Method personalSize, Sizing sizing, CardMetrics cardMetrics) {
+               Method personalSize, Sizing sizing, CardMetrics cardMetrics) {
         static Api resolve(ClassLoader loader, Class<?> gridData) {
             try {
                 Class<?> plugin = loader.loadClass("com.android.systemui.plugins.qs.QsPanelPlugin");
                 Class<?> holder = loader.loadClass(
                         "com.oplus.systemui.plugins.qs.customize.view.viewholder.EditablePluginViewHolder");
                 Class<?> recycler = loader.loadClass("androidx.recyclerview.widget.RecyclerView");
-                Class<?> viewHolder = loader.loadClass("androidx.recyclerview.widget.RecyclerView$ViewHolder");
-                Field itemView = null;
-                try {
-                    itemView = viewHolder.getField("itemView");
-                } catch (NoSuchFieldException unavailable) {
-                    // Fallback to direct container clicks when itemView is not exposed.
-                }
                 Method size = gridData.getMethod("getSize");
                 Method recommended = null;
                 try {
@@ -68,12 +59,6 @@ final class NativePluginTile implements TileSource {
                 } catch (NoSuchMethodException unavailable) {
                     // Other firmwares can keep their own editor appearance.
                 }
-                Method setListening = null;
-                try {
-                    setListening = holder.getMethod("setListening", boolean.class);
-                } catch (NoSuchMethodException unavailable) {
-                    // Older firmwares manage listening internally.
-                }
                 Method personalSize = null;
                 try {
                     personalSize = loader.loadClass("com.oplus.systemui.plugins.qs.customize.data.algorithm.DataConvertorKt")
@@ -83,9 +68,9 @@ final class NativePluginTile implements TileSource {
                 }
                 return new Api(plugin, plugin.getMethod("getSpec"), plugin.getMethod("getLabel"),
                         gridData.getMethod("getUniqueId"), size, size.getReturnType().getMethod("getColSpan"),
-                        size.getReturnType().getMethod("getRowSpan"), holder, container, itemView,
+                        size.getReturnType().getMethod("getRowSpan"), holder, container,
                         recycler.getMethod("findViewHolderForItemId", long.class), holder.getMethod("getItemId"),
-                        recommended, isEditing, setEditing, setListening, personalSize, Sizing.resolve(loader, plugin, gridData),
+                        recommended, isEditing, setEditing, personalSize, Sizing.resolve(loader, plugin, gridData),
                         CardMetrics.resolve(loader, holder));
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 Log.d(ControlCentreModule.TAG, "Stock plug-in tile host unavailable", unavailable);
@@ -233,7 +218,6 @@ final class NativePluginTile implements TileSource {
     boolean wraps(Object current, View list, Object data) {
         return plugin == current && recycler == list && gridData.equals(data);
     }
-
     @Override public String id() { return id; }
     @Override public TileLayout.Span defaultSize() { return span; }
     @Override public TileLayout.Span allowedSize(TileLayout.Span proposed) {
@@ -243,18 +227,12 @@ final class NativePluginTile implements TileSource {
     @Override public boolean nativeTouch(TileLayout.Span size) { return true; }
     @Override public View createView(TileLayout.Span size) { return new Host(size); }
     @Override public boolean reuseViewOnResize() { return true; }
-
-    @Override public void click(View view) {
-        if (view instanceof Host host) host.triggerClick();
-    }
-
     @Override public void resizeView(View view, TileLayout.Span size) {
         if (view instanceof Host host) {
             host.requestedSize = size;
             host.syncSize();
         }
     }
-
     void previewResize(View view, float width, int compactWidth, int expandedWidth, TileLayout.Span original) {
         if (!(view instanceof Host host) || host.tile == null || compactWidth == expandedWidth) return;
         int originalWidth = original.equals(TileLayout.Span.WIDE) ? compactWidth : expandedWidth;
@@ -317,57 +295,11 @@ final class NativePluginTile implements TileSource {
         private float resizeMix;
         private TileLayout.Span requestedSize;
         private TileLayout.Span appliedSize = span;
-        private float downX, downY;
-        private final int touchSlop;
 
         Host(TileLayout.Span size) {
             super(context);
             requestedSize = size;
-            touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
             setClipChildren(false);
-        }
-
-        void triggerClick() {
-            if (tile != null) {
-                if (tile.hasOnClickListeners() && tile.performClick()) return;
-                if (performFirstClickableChild(tile)) return;
-            }
-            if (owner != null && api.itemView() != null) {
-                try {
-                    Object holderItem = api.itemView().get(owner);
-                    if (holderItem instanceof View holderView && holderView != tile && holderView.hasOnClickListeners()) {
-                        holderView.performClick();
-                    }
-                } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                    Log.d(ControlCentreModule.TAG, "Unable to forward plug-in tile click", unavailable);
-                }
-            }
-        }
-
-        private boolean performFirstClickableChild(View root) {
-            if (!(root instanceof ViewGroup group)) return false;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                View child = group.getChildAt(i);
-                if (child.getVisibility() != VISIBLE) continue;
-                if (child.isClickable() && child.hasOnClickListeners() && child.performClick()) return true;
-                if (performFirstClickableChild(child)) return true;
-            }
-            return false;
-        }
-
-        @Override public boolean dispatchTouchEvent(MotionEvent event) {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
-                downX = event.getX();
-                downY = event.getY();
-            }
-            boolean handled = super.dispatchTouchEvent(event);
-            if (!handled && !editing && action == MotionEvent.ACTION_UP
-                    && Math.hypot(event.getX() - downX, event.getY() - downY) <= touchSlop) {
-                triggerClick();
-                return true;
-            }
-            return handled;
         }
 
         private void startPreview(int originalWidth, TileLayout.Span destination, int destinationWidth) {
@@ -468,40 +400,41 @@ final class NativePluginTile implements TileSource {
             if (tile == null) return;
             int width = previewViewportWidth(getMeasuredWidth());
             int height = getMeasuredHeight();
-            int capsuleWidth = 0;
-            int capsuleHeight = 0;
+            int nativeWidth = Math.max(width, actualCardRight);
+            int nativeHeight = Math.max(height, actualCardBottom);
             CardMetrics metrics = api.cardMetrics();
             if (metrics != null && owner != null) {
                 try {
                     Object nativeSize = metrics.size().newInstance(requestedSize.columns(), requestedSize.rows());
                     Object constraints = metrics.layout().invoke(owner, nativeSize);
                     if (constraints != null) {
-                        capsuleWidth = (int) metrics.width().invoke(constraints);
+                        nativeWidth = Math.max(nativeWidth, (int) metrics.width().invoke(constraints));
                         int top = metrics.top() == null ? 0 : Math.max(0, (int) metrics.top().invoke(constraints));
-                        capsuleHeight = (int) metrics.height().invoke(constraints) + top;
+                        nativeHeight = Math.max(nativeHeight, (int) metrics.height().invoke(constraints) + top);
                     }
                 } catch (ReflectiveOperationException | RuntimeException unavailable) {
                     // The mounted contents still provide a fallback for a missing metrics contract.
                 }
             }
-            float scale = 1f;
-            if (width > 0 && height > 0) {
-                if (capsuleWidth > 0 && capsuleHeight > 0) {
-                    scale = Math.min(width / (float) capsuleWidth, height / (float) capsuleHeight);
-                } else if (actualCardRight > width || actualCardBottom > height) {
-                    scale = Math.min(width / (float) Math.max(width, actualCardRight),
-                            height / (float) Math.max(height, actualCardBottom));
+            if (resizePreview == null && tile instanceof ViewGroup container) {
+                for (int i = 0; i < container.getChildCount(); i++) {
+                    View child = container.getChildAt(i);
+                    if (child.getVisibility() == GONE) continue;
+                    int childWidth = child.getMeasuredWidth(), childHeight = child.getMeasuredHeight();
+                    if (child.getLayoutParams() instanceof MarginLayoutParams margins) {
+                        childWidth += Math.max(0, margins.leftMargin) + Math.max(0, margins.rightMargin);
+                        childHeight += Math.max(0, margins.topMargin) + Math.max(0, margins.bottomMargin);
+                    }
+                    nativeWidth = Math.max(nativeWidth, childWidth);
+                    nativeHeight = Math.max(nativeHeight, childHeight);
                 }
             }
-            if (!Float.isFinite(scale) || scale <= 0) scale = 1f;
-            int nativeWidth = Math.max(1, Math.round(width / scale));
-            int nativeHeight = Math.max(1, Math.round(height / scale));
             tile.measure(MeasureSpec.makeMeasureSpec(nativeWidth, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(nativeHeight, MeasureSpec.EXACTLY));
             tile.setPivotX(0);
             tile.setPivotY(0);
-            tile.setScaleX(scale);
-            tile.setScaleY(scale);
+            tile.setScaleX(width / (float) Math.max(1, nativeWidth));
+            tile.setScaleY(height / (float) Math.max(1, nativeHeight));
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -575,9 +508,6 @@ final class NativePluginTile implements TileSource {
                     parent.removeView(nativeView);
                     addView(nativeView, new FrameLayout.LayoutParams(-1, -1));
                     MOUNTED_HOLDERS.add(holder);
-                    if (api.setListening() != null) {
-                        api.setListening().invoke(holder, true);
-                    }
                     if (api.isEditing() != null && Boolean.TRUE.equals(api.isEditing().invoke(holder))) {
                         api.setEditing().invoke(holder, false);
                     }
@@ -609,7 +539,6 @@ final class NativePluginTile implements TileSource {
             stockPivotY = nativeView.getPivotY();
             addView(nativeView, new FrameLayout.LayoutParams(-1, -1));
             local.listen().invoke(owner, true);
-            if (api.sizing() != null) applySize(requestedSize);
             syncSize();
         }
 
@@ -623,12 +552,6 @@ final class NativePluginTile implements TileSource {
                     local.inject().invoke(plugin, new Object[]{null});
                 } catch (ReflectiveOperationException | RuntimeException unavailable) {
                     Log.d(ControlCentreModule.TAG, "Unable to detach My Devices", unavailable);
-                }
-            } else if (owner != null && api.setListening() != null) {
-                try {
-                    api.setListening().invoke(owner, false);
-                } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                    Log.d(ControlCentreModule.TAG, "Unable to pause plug-in tile listener", unavailable);
                 }
             }
             if (nativeView == null) {
