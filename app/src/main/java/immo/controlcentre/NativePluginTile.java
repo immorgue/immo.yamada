@@ -26,6 +26,9 @@ import java.util.function.Consumer;
 final class NativePluginTile implements TileSource {
     static final String DEVICE_SPEC = "innerFake_device";
     private static final Set<Object> MOUNTED_HOLDERS = Collections.newSetFromMap(new WeakHashMap<>());
+    // 크기 조절 시작 때 이전 레이아웃을 화면 밖에서 비트맵으로 떠서 크로스페이드하는 방식. 순정 카드 재질(블러)이
+    // 빠진 채 그려져 어두운 사각형으로 보이므로 끈다. 끄면 살아 있는 타일을 줄여 그리는 대체 경로를 쓴다.
+    private static final boolean SNAPSHOT_CROSSFADE = false;
 
     static boolean isMounted(Object holder) {
         return MOUNTED_HOLDERS.contains(holder);
@@ -308,6 +311,10 @@ final class NativePluginTile implements TileSource {
 
         private void startPreview(int originalWidth, TileLayout.Span destination, int destinationWidth) {
             if (getWidth() <= 0 || getHeight() <= 0) return;
+            if (!SNAPSHOT_CROSSFADE) {
+                resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
+                return;
+            }
             RenderNode previous = new RenderNode("My Devices resize");
             previous.setPosition(0, 0, getWidth(), getHeight());
             Canvas canvas = previous.beginRecording();
