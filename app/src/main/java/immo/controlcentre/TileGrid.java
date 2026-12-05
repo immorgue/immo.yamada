@@ -588,7 +588,7 @@ final class TileGrid extends FrameLayout {
         for (TileView view : views) {
             TileLayout.Cell saved = preferences.cell(view.source.id(), layout.columns);
             if (saved == null && view.source instanceof NativePluginTile) {
-                TileLayout.Span size = view.source.allowedSize(preferences.pluginSize(view.source.id()));
+                TileLayout.Span size = view.source.allowedSize(preferences.pluginSize(view.source.id(), view.source.defaultSize()));
                 if (!size.equals(view.source.defaultSize())) {
                     saved = new TileLayout.Cell(new TileLayout.Position(0, 0), size);
                 }
@@ -607,7 +607,7 @@ final class TileGrid extends FrameLayout {
         for (TileView view : unplaced) {
             TileLayout.Cell saved = preferences.cell(view.source.id(), layout.columns);
             TileLayout.Span size = view.source.allowedSize(saved != null ? saved.span()
-                    : view.source instanceof NativePluginTile ? preferences.pluginSize(view.source.id())
+                    : view.source instanceof NativePluginTile ? preferences.pluginSize(view.source.id(), view.source.defaultSize())
                     : view.source.defaultSize());
             if (!fits(view, size)) size = TileLayout.Span.SMALL;
             view.cell = layout.firstFree(size, occupied);
