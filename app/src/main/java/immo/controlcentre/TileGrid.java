@@ -1591,18 +1591,6 @@ final class TileGrid extends ViewGroup {
     private final Path materialClip = new Path();
     private final Rect materialBounds = new Rect();
 
-    /** 순정 상세 창이 열릴 때 기준으로 삼을, 현재 보이는 타일 뷰를 돌려준다(없으면 null). */
-    View dialogAnchor(View stock, String spec) {
-        TileView view = tiles.get(spec);
-        if (view == null || !(view.source instanceof NativeTile tile)) return null;
-        View best = null;
-        for (View renderer : view.renderers) {
-            if (renderer == null || !renderer.isShown()) continue;
-            if (best == null || renderer.getAlpha() > best.getAlpha()) best = renderer;
-        }
-        return best == null ? null : tile.dialogAnchor(best);
-    }
-
     private NativeTile anyNativeTile() {
         for (TileView view : views) if (view.source instanceof NativeTile tile) return tile;
         for (List<TileView> members : folderMembers.values()) {
@@ -3319,7 +3307,7 @@ final class TileGrid extends ViewGroup {
                 }
                 corner = round + (radius - round) * Math.min(widthProgress, heightProgress);
             } else if (source instanceof NativeWidgets.Media media && nativeView != null) {
-                corner = media.cornerRadius(nativeView, -1f, corner);
+                corner = media.cornerRadius(nativeView, corner);
             }
             grip.followCorner(Math.max(dp(2), corner));
             if (source instanceof FolderSource) layoutFolderMembers(this);
