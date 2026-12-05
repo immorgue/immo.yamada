@@ -284,6 +284,11 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             boolean adding = api.adding.getBoolean(controller);
             boolean resting = (boolean) api.fullyExpanded.invoke(controller)
                     && !api.tracking.getBoolean(controller) && !api.closing.getBoolean(controller);
+            // 뒤로가기 등으로 제어센터가 접히기 시작하면, 최상단에 붙은 폴더 패널도 같이 닫는다.
+            // (isShown()이 false가 될 때까지 기다리면 홈 화면 위에 폴더가 잠깐 남는다)
+            if (api.closing.getBoolean(controller) || !(boolean) api.fullyExpanded.invoke(controller)) {
+                grid.dismissFolder();
+            }
             boolean horizontalSwipe = nativeHorizontalSwipe
                     || swipeOverflowTag != 0 && Boolean.TRUE.equals(other.getTag(swipeOverflowTag));
             scroll.setHorizontalSwipe(horizontalSwipe);
@@ -693,4 +698,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             return true;
         }
     }
+
+    /** 순정 상세 창 애니메이션의 기준 뷰: 그리드에서 보이는 타일(없으면 null). */
+    View dialogAnchor(View stock, String spec) { return grid.dialogAnchor(stock, spec); }
 }
