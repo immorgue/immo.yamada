@@ -26,9 +26,10 @@ import java.util.function.Consumer;
 final class NativePluginTile implements TileSource {
     static final String DEVICE_SPEC = "innerFake_device";
     private static final Set<Object> MOUNTED_HOLDERS = Collections.newSetFromMap(new WeakHashMap<>());
-    // 크기 조절 시작 때 이전 레이아웃을 화면 밖에서 비트맵으로 떠서 크로스페이드하는 방식. 순정 카드 재질(블러)이
-    // 빠진 채 그려져 어두운 사각형으로 보이므로 끈다. 끄면 살아 있는 타일을 줄여 그리는 대체 경로를 쓴다.
-    private static final boolean SNAPSHOT_CROSSFADE = false;
+    // 크기 조절 시작 때 이전 레이아웃을 화면 밖에서 비트맵으로 떠서 크로스페이드한다(원래 동작).
+    // false로 두면 비트맵 없이 살아 있는 타일을 줄여 그리지만, 크기 조절 내내 쓰도록 만든 경로가 아니라
+    // 잘림·빈 타일이 생기므로 true로 둔다.
+    private static final boolean SNAPSHOT_CROSSFADE = true;
 
     static boolean isMounted(Object holder) {
         return MOUNTED_HOLDERS.contains(holder);
