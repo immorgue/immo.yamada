@@ -18,6 +18,7 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -833,6 +834,11 @@ final class TileGrid extends ViewGroup {
         // The plug-in lays out fixed-height native cards. Vertical spring travel clips their bottom edge.
         height = view.source instanceof NativePluginTile ? resizeStart.height()
                 : Math.max(minHeight - resizeOvertravel, Math.min(maxHeight + resizeOvertravel, height));
+        // 중간 크기(3칸)가 없는 플러그인 카드는 두 크기 사이를 짧은 구간에서 빠르게 넘어간다.
+        // 어정쩡한 폭에서 카드가 축소돼 보이거나 손잡이가 허공에 뜨는 일을 줄인다.
+        if (view.source instanceof NativePluginTile && minWidth < maxWidth) {
+            width = stepBetweenSizes(width, minWidth, maxWidth);
+        }
         float targetWidth = spanPixels(snap.columns()), targetHeight = spanPixels(snap.rows());
         boolean vacated = (targetWidth >= resizeStart.width() || width <= targetWidth + gap / 2f)
                 && (targetHeight >= resizeStart.height() || height <= targetHeight + gap / 2f);
@@ -851,6 +857,14 @@ final class TileGrid extends ViewGroup {
         moveFrame.set(resizeStart.left, resizeStart.top, resizeStart.left + width, resizeStart.top + height);
         view.place(moveFrame, false);
         view.placeActiveBadge();
+    }
+
+    /** 두 크기 사이 구간의 가운데 40%에서만 폭이 바뀌고, 나머지는 각 크기에 머문다. */
+    private static float stepBetweenSizes(float width, float min, float max) {
+        if (width <= min || width >= max) return width;
+        float t = (width - min) / (max - min);
+        float e = clampedProgress((t - .3f) / .4f);
+        return min + (max - min) * e * e * (3 - 2 * e);
     }
 
     private static float transitionPeak(float progress) {
@@ -2027,6 +2041,47 @@ final class TileGrid extends ViewGroup {
             cardBackground.setVisibility(GONE);
             cardBackground.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(cardBackground, 0, new FrameLayout.LayoutParams(0, 0));
+        }
+
+        // 뒤로가기: 먼저 펼친 폴더만 접고, 한 번 더 누르면 제어 센터가 닫힌다.
+        private android.window.OnBackInvokedDispatcher backDispatcher;
+        private final android.window.OnBackInvokedCallback backCallback = () -> {
+            if (!closing && !retired && openFolder == this) requestCloseFolder();
+        };
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            try {
+                backDispatcher = findOnBackInvokedDispatcher();
+                if (backDispatcher != null) {
+                    backDispatcher.registerOnBackInvokedCallback(
+                            android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, backCallback);
+                }
+            } catch (RuntimeException error) {
+                android.util.Log.w(ControlCentreModule.TAG, "Folder back handler unavailable", error);
+                backDispatcher = null;
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            if (backDispatcher != null) {
+                try {
+                    backDispatcher.unregisterOnBackInvokedCallback(backCallback);
+                } catch (RuntimeException ignored) {
+                    // 이미 해제된 경우
+                }
+                backDispatcher = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        // 콜백이 꺼진 창에서는 예전 방식의 뒤로가기 키로 온다.
+        @Override public boolean dispatchKeyEvent(KeyEvent event) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !retired && openFolder == this) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !closing) requestCloseFolder();
+                return true;
+            }
+            return super.dispatchKeyEvent(event);
         }
 
         /** 바탕 뷰를 카드 자리·크기에 맞추고 순정 패널 재질을 입힌다(못 입히면 직접 그린 유리 사용). */
