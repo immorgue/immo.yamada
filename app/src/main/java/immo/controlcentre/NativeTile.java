@@ -3,11 +3,14 @@ package immo.controlcentre;
 import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
+import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.VibratorManager;
 import android.text.TextUtils;
 import android.util.Log;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -369,6 +372,39 @@ final class NativeTile implements TileSource {
 
     boolean isThreeStageRinger() { return threeStageRinger; }
 
+    private volatile View slidingAnchor;
+    private int lastRingerMode = -1;
+
+    private int ringerMode() {
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        return audio == null ? -1 : audio.getRingerMode();
+    }
+
+    /** The user started sliding the ringer selector: tick each time the selected option changes. */
+    void beginSliding(View anchor) {
+        if (!threeStageRinger || anchor == null) return;
+        lastRingerMode = ringerMode();
+        slidingAnchor = anchor;
+    }
+
+    /** The mode can still change right after the finger lifts, so the tick stays armed a moment longer. */
+    void endSliding(View anchor) {
+        if (anchor == null) return;
+        main.postDelayed(() -> {
+            if (slidingAnchor == anchor) slidingAnchor = null;
+        }, 400);
+    }
+
+    private void tickIfRingerModeChanged() {
+        View anchor = slidingAnchor;
+        if (anchor == null || !threeStageRinger) return;
+        int mode = ringerMode();
+        if (mode == lastRingerMode) return;
+        lastRingerMode = mode;
+        anchor.post(() -> anchor.performHapticFeedback(Build.VERSION.SDK_INT >= 34
+                ? HapticFeedbackConstants.SEGMENT_TICK : HapticFeedbackConstants.CLOCK_TICK));
+    }
+
     boolean isThreeStageView(View view) {
         return threeStageRinger && api.ringer.tile().getDeclaringClass().isInstance(view);
     }
@@ -532,6 +568,7 @@ final class NativeTile implements TileSource {
             Object state = api.getState.invoke(tile);
             if (state == null) return;
             CharSequence label = readLabel(state);
+            tickIfRingerModeChanged();
             int value = api.state.getInt(state);
             boolean toggle = (api.toggleable != null && api.toggleable.getBoolean(state))
                     || api.toggleState.isInstance(state);
