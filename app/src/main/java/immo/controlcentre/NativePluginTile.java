@@ -294,6 +294,9 @@ final class NativePluginTile implements TileSource {
         private ResizePreview resizePreview;
         private float previewScale = 1f, previewOffsetX, previewOffsetY;
         private int previewFixedWidth;
+        // Where the stock capsule sits inside the card layout (native px), so the clip and rim
+        // follow the stock capsule edge instead of the Host bounds. cardHeight 0 = unknown.
+        private float cardInsetX, cardInsetY, cardHeight;
         private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rimBounds = new RectF();
         private TileLayout.Span requestedSize;
@@ -310,10 +313,10 @@ final class NativePluginTile implements TileSource {
             // resizing; it uses the stock capsule radius instead of a forced half-height.
             setOutlineProvider(new ViewOutlineProvider() {
                 @Override public void getOutline(View view, Outline outline) {
-                    // The capsule is the live Host bounds with a true semicircular end (radius =
-                    // half the height) at every width, whether it grows or shrinks.
-                    if (view.getWidth() > 0 && view.getHeight() > 0) {
-                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
+                    RectF r = capsuleRect(new RectF(), 0f);
+                    if (r.width() > 0 && r.height() > 0) {
+                        outline.setRoundRect(Math.round(r.left), Math.round(r.top), Math.round(r.right),
+                                Math.round(r.bottom), r.height() / 2f);
                     }
                 }
             });
@@ -333,12 +336,14 @@ final class NativePluginTile implements TileSource {
             previewScale = tile.getScaleX() > 0 ? tile.getScaleX() : 1f;
             previewOffsetX = tile.getTranslationX();
             previewOffsetY = tile.getTranslationY();
+            readCardInsets();
             // Always lay the card out with its widest (4x1) design while dragging. Previously a
             // 2x1 card was stretched with its 2x1 layout and could vanish until release, while a
             // 4x1 card dragged smaller stayed visible.
             if (api.sizing() != null && !TileLayout.Span.FULL_WIDE.equals(appliedSize)) {
                 applySize(TileLayout.Span.FULL_WIDE);
                 actualCardRight = actualCardBottom = 0;
+                keepOpaque(400);
             }
             resizePreview = new ResizePreview(originalWidth, destinationWidth);
             setClipToOutline(true);
@@ -381,12 +386,50 @@ final class NativePluginTile implements TileSource {
         }
 
 
+
+        /** The live capsule: stock card edge at the left/top/bottom, the Host's right edge at the end. */
+        private RectF capsuleRect(RectF out, float inset) {
+            float scale = previewScale > 0 ? previewScale : 1f;
+            if (cardHeight > 0) {
+                float left = previewOffsetX + cardInsetX * scale;
+                float top = previewOffsetY + cardInsetY * scale;
+                out.set(left, top, getWidth() - left, top + cardHeight * scale);
+            } else {
+                out.set(0, 0, getWidth(), getHeight());
+            }
+            out.inset(inset, inset);
+            return out;
+        }
+
+        private void readCardInsets() {
+            cardHeight = 0;
+            CardMetrics metrics = api.cardMetrics();
+            if (metrics == null || owner == null || tile == null) return;
+            try {
+                if (!(metrics.card().invoke(owner, 0) instanceof View card)
+                        || card.getWidth() <= 0 || card.getHeight() <= 0) return;
+                float x = 0, y = 0;
+                View current = card;
+                while (current != tile && current.getParent() instanceof View parent) {
+                    x += current.getX();
+                    y += current.getY();
+                    current = parent;
+                }
+                if (current != tile || x < 0 || y < 0 || card.getHeight() > getHeight() / Math.max(.1f, previewScale) + 1
+                        || y > card.getHeight()) return;
+                cardInsetX = x;
+                cardInsetY = y;
+                cardHeight = card.getHeight();
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                cardHeight = 0;
+            }
+        }
+
         @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
             super.dispatchDraw(canvas);
             if (resizePreview == null) return;
             // The stock rim is cut off with the clipped card; redraw it along the live capsule.
-            float inset = rim.getStrokeWidth() / 2f;
-            rimBounds.set(inset, inset, getWidth() - inset, getHeight() - inset);
+            capsuleRect(rimBounds, rim.getStrokeWidth() / 2f);
             canvas.drawRoundRect(rimBounds, rimBounds.height() / 2f, rimBounds.height() / 2f, rim);
         }
 
