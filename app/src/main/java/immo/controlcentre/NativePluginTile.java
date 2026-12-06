@@ -238,6 +238,7 @@ final class NativePluginTile implements TileSource {
             host.startPreview(originalWidth, destination, destinationWidth);
         }
         if (host.resizePreview != null) {
+            host.followHostWidth();
             // Re-measure the live native view against the current drag bounds. Android
             // coalesces these requests into the next frame; no bitmap or scale animation.
             host.requestLayout();
@@ -249,8 +250,10 @@ final class NativePluginTile implements TileSource {
         if (!(view instanceof Host host)) return;
         if (host.resizePreview == null) return;
         host.resizePreview = null;
+        host.endCardSizing();
         host.requestedSize = size;
         host.syncSize();
+        host.keepOpaque(400);
         host.requestLayout();
         host.invalidate();
         // Keep the capsule clip through the resync so the stock card never flashes a square
@@ -293,6 +296,10 @@ final class NativePluginTile implements TileSource {
         // Corner radius of the stock capsule, read from the stock card itself (-1 = not read yet).
         private float stockRadius = -1f;
         private float previewScale = 1f, previewOffsetX, previewOffsetY;
+        // The stock capsule card keeps a fixed width inside the plug-in layout. While dragging it is
+        // widened/narrowed itself, so its own rounded background is the capsule (no clipped rectangle).
+        private View sizedCard;
+        private int cardOriginalWidth, cardLeft;
         private TileLayout.Span requestedSize;
         // Unknown until the first mount: the stock plug-in may still hold another size (for example a
         // 4x1 layout from before), so the requested size is always applied once when it is mounted.
@@ -335,6 +342,7 @@ final class NativePluginTile implements TileSource {
                 applySize(TileLayout.Span.FULL_WIDE);
                 actualCardRight = actualCardBottom = 0;
             }
+            beginCardSizing();
             resizePreview = new ResizePreview(originalWidth, destinationWidth);
             setClipToOutline(true);
             invalidateOutline();
@@ -343,6 +351,86 @@ final class NativePluginTile implements TileSource {
         }
 
 
+
+
+        /**
+         * The stock plug-in fades its own content out and back in when setNewSize() changes the
+         * layout. For a short window after the resync, keep the card opaque so that fade never
+         * shows as a blink.
+         */
+        private void keepOpaque(long millis) {
+            if (tile == null) return;
+            final long until = android.os.SystemClock.uptimeMillis() + millis;
+            getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    if (tile == null || android.os.SystemClock.uptimeMillis() > until) {
+                        android.view.ViewTreeObserver observer = getViewTreeObserver();
+                        if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+                        return true;
+                    }
+                    tile.setAlpha(1f);
+                    CardMetrics metrics = api.cardMetrics();
+                    if (metrics != null && owner != null) {
+                        try {
+                            if (metrics.card().invoke(owner, 0) instanceof View card) card.setAlpha(1f);
+                        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                            // Only the root is kept opaque then.
+                        }
+                    }
+                    return true;
+                }
+            });
+            invalidate();
+        }
+
+
+        private View stockCard() {
+            CardMetrics metrics = api.cardMetrics();
+            if (metrics == null || owner == null) return null;
+            try {
+                return metrics.card().invoke(owner, 0) instanceof View card ? card : null;
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                return null;
+            }
+        }
+
+        private void beginCardSizing() {
+            View card = stockCard();
+            if (card == null || card.getLayoutParams() == null || card.getWidth() <= 0) return;
+            int left = card.getLeft();
+            View current = card;
+            while (current.getParent() instanceof View parent && parent != tile) {
+                current = parent;
+                left += current.getLeft();
+            }
+            sizedCard = card;
+            cardOriginalWidth = card.getLayoutParams().width;
+            cardLeft = left;
+        }
+
+        /** Makes the stock capsule card follow the live Host width, like the stock resize does. */
+        private void followHostWidth() {
+            View card = sizedCard;
+            if (card == null || card.getLayoutParams() == null || getWidth() <= 0) return;
+            int available = Math.round((getWidth() - 2 * previewOffsetX) / previewScale);
+            int desired = Math.max(1, available - 2 * cardLeft);
+            ViewGroup.LayoutParams lp = card.getLayoutParams();
+            if (lp.width != desired) {
+                lp.width = desired;
+                card.setLayoutParams(lp);
+            }
+        }
+
+        private void endCardSizing() {
+            View card = sizedCard;
+            sizedCard = null;
+            if (card != null && card.getLayoutParams() != null
+                    && card.getLayoutParams().width != cardOriginalWidth) {
+                ViewGroup.LayoutParams lp = card.getLayoutParams();
+                lp.width = cardOriginalWidth;
+                card.setLayoutParams(lp);
+            }
+        }
 
         /** Uses the stock card's own outline (its real capsule shape) when it can be mapped 1:1. */
         private boolean stockOutline(Outline target) {
@@ -356,7 +444,7 @@ final class NativePluginTile implements TileSource {
                 if (provider == null) return false;
                 Outline source = new Outline();
                 provider.getOutline(card, source);
-                if (source.isEmpty() || !source.canClip()) return false;
+                if (source.isEmpty() || !source.canClip() || source.getRadius() <= 0) return false;
                 float x = 0, y = 0;
                 View current = card;
                 while (current != tile && current.getParent() instanceof View parent) {
@@ -590,6 +678,7 @@ final class NativePluginTile implements TileSource {
             if (tile == null && owner == null) return;
             View nativeView = tile;
             resizePreview = null;
+            endCardSizing();
             setClipToOutline(false);
             if (local != null) {
                 try {
