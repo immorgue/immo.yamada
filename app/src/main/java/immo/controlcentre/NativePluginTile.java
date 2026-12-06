@@ -243,9 +243,7 @@ final class NativePluginTile implements TileSource {
     void finishResize(View view, TileLayout.Span size) {
         if (!(view instanceof Host host)) return;
         if (host.resizePreview == null) return;
-        host.restorePreviewLayoutParams();
         host.resizePreview = null;
-        host.previewNativeWidth = host.previewNativeHeight = 0;
         host.requestedSize = size;
         host.syncSize();
         host.requestLayout();
@@ -282,8 +280,6 @@ final class NativePluginTile implements TileSource {
         private int actualCardRight, actualCardBottom;
         private boolean editing;
         private ResizePreview resizePreview;
-        private int previewNativeWidth;
-        private int previewNativeHeight;
         private TileLayout.Span requestedSize;
         // Unknown until the first mount: the stock plug-in may still hold another size (for example a
         // 4x1 layout from before), so the requested size is always applied once when it is mounted.
@@ -297,32 +293,12 @@ final class NativePluginTile implements TileSource {
 
         private void startPreview(int originalWidth, TileLayout.Span destination, int destinationWidth) {
             if (getWidth() <= 0 || getHeight() <= 0) return;
-            // Freeze the native view's measured size for the duration of the gesture.
-            // Only its outer Host changes width while dragging; repeatedly measuring the
-            // plug-in at intermediate widths causes the visible flicker in the middle.
-            previewNativeWidth = Math.max(1, tile.getMeasuredWidth() > 0
-                    ? tile.getMeasuredWidth() : tile.getWidth());
-            previewNativeHeight = Math.max(1, tile.getMeasuredHeight() > 0
-                    ? tile.getMeasuredHeight() : tile.getHeight());
-            ViewGroup.LayoutParams lp = tile.getLayoutParams();
-            if (lp != null) {
-                lp.width = previewNativeWidth;
-                lp.height = previewNativeHeight;
-                tile.setLayoutParams(lp);
-            }
+            // Keep the native child at its natural scale. Its MATCH_PARENT layout params
+            // let the stock view reflow into the wider host instead of stretching its
+            // icons and labels with a canvas scale.
             resizePreview = new ResizePreview(originalWidth, destinationWidth);
             requestLayout();
             invalidate();
-        }
-
-        private void restorePreviewLayoutParams() {
-            if (tile == null) return;
-            ViewGroup.LayoutParams lp = tile.getLayoutParams();
-            if (lp != null) {
-                lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
-                tile.setLayoutParams(lp);
-            }
         }
 
         @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
@@ -332,83 +308,70 @@ final class NativePluginTile implements TileSource {
         }
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            // FrameLayout first measures the native tile using its MATCH_PARENT params.
+            // During a drag, this gives the stock view the live intermediate width so
+            // its own layout can expand the gap without scaling icons or labels.
             super.onMeasure(widthSpec, heightSpec);
             if (tile == null) return;
             int width = getMeasuredWidth();
             int height = getMeasuredHeight();
-            int nativeWidth;
-            int nativeHeight;
+            tile.setPivotX(0);
+            tile.setPivotY(0);
             if (resizePreview != null) {
-                // Keep the exact native dimensions captured at gesture start. The child
-                // is not re-measured for every intermediate drag width.
-                nativeWidth = previewNativeWidth;
-                nativeHeight = previewNativeHeight;
-            } else {
-                nativeWidth = Math.max(width, actualCardRight);
-                nativeHeight = Math.max(height, actualCardBottom);
-                CardMetrics metrics = api.cardMetrics();
-                if (metrics != null && owner != null) {
-                    try {
-                        Object nativeSize = metrics.size().newInstance(requestedSize.columns(), requestedSize.rows());
-                        Object constraints = metrics.layout().invoke(owner, nativeSize);
-                        if (constraints != null) {
-                            nativeWidth = Math.max(nativeWidth, (int) metrics.width().invoke(constraints));
-                            int top = metrics.top() == null ? 0 : Math.max(0, (int) metrics.top().invoke(constraints));
-                            nativeHeight = Math.max(nativeHeight, (int) metrics.height().invoke(constraints) + top);
-                        }
-                    } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                        // The mounted contents still provide a fallback for a missing metrics contract.
+                tile.setScaleX(1f);
+                tile.setScaleY(1f);
+                tile.setTranslationX(0f);
+                tile.setTranslationY(0f);
+                return;
+            }
+
+            // Keep the existing post-gesture native sizing behavior unchanged.
+            int nativeWidth = Math.max(width, actualCardRight);
+            int nativeHeight = Math.max(height, actualCardBottom);
+            CardMetrics metrics = api.cardMetrics();
+            if (metrics != null && owner != null) {
+                try {
+                    Object nativeSize = metrics.size().newInstance(requestedSize.columns(), requestedSize.rows());
+                    Object constraints = metrics.layout().invoke(owner, nativeSize);
+                    if (constraints != null) {
+                        nativeWidth = Math.max(nativeWidth, (int) metrics.width().invoke(constraints));
+                        int top = metrics.top() == null ? 0 : Math.max(0, (int) metrics.top().invoke(constraints));
+                        nativeHeight = Math.max(nativeHeight, (int) metrics.height().invoke(constraints) + top);
                     }
-                }
-                if (tile instanceof ViewGroup container) {
-                    for (int i = 0; i < container.getChildCount(); i++) {
-                        View child = container.getChildAt(i);
-                        if (child.getVisibility() == GONE) continue;
-                        int childWidth = child.getMeasuredWidth(), childHeight = child.getMeasuredHeight();
-                        if (child.getLayoutParams() instanceof MarginLayoutParams margins) {
-                            childWidth += Math.max(0, margins.leftMargin) + Math.max(0, margins.rightMargin);
-                            childHeight += Math.max(0, margins.topMargin) + Math.max(0, margins.bottomMargin);
-                        }
-                        nativeWidth = Math.max(nativeWidth, childWidth);
-                        nativeHeight = Math.max(nativeHeight, childHeight);
-                    }
+                } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                    // The mounted contents still provide a fallback for a missing metrics contract.
                 }
             }
-            // Keep the stock card's own aspect ratio (the 4x1 card is a wide pill) and centre it,
-            // rather than stretching X and Y independently, which squashes its contents.
+            if (tile instanceof ViewGroup container) {
+                for (int i = 0; i < container.getChildCount(); i++) {
+                    View child = container.getChildAt(i);
+                    if (child.getVisibility() == GONE) continue;
+                    int childWidth = child.getMeasuredWidth(), childHeight = child.getMeasuredHeight();
+                    if (child.getLayoutParams() instanceof MarginLayoutParams margins) {
+                        childWidth += Math.max(0, margins.leftMargin) + Math.max(0, margins.rightMargin);
+                        childHeight += Math.max(0, margins.topMargin) + Math.max(0, margins.bottomMargin);
+                    }
+                    nativeWidth = Math.max(nativeWidth, childWidth);
+                    nativeHeight = Math.max(nativeHeight, childHeight);
+                }
+            }
             if (tile.getMeasuredWidth() != nativeWidth || tile.getMeasuredHeight() != nativeHeight) {
                 tile.measure(MeasureSpec.makeMeasureSpec(nativeWidth, MeasureSpec.EXACTLY),
                         MeasureSpec.makeMeasureSpec(nativeHeight, MeasureSpec.EXACTLY));
             }
-            tile.setPivotX(0);
-            tile.setPivotY(0);
-            if (resizePreview != null) {
-                // While dragging, fill the live Host bounds in both axes. The temporary
-                // non-uniform scale is removed as soon as the final native span is applied.
-                float scaleX = width / (float) Math.max(1, nativeWidth);
-                float scaleY = height / (float) Math.max(1, nativeHeight);
-                if (!(scaleX > 0) || Float.isInfinite(scaleX)) scaleX = 1;
-                if (!(scaleY > 0) || Float.isInfinite(scaleY)) scaleY = 1;
-                tile.setScaleX(scaleX);
-                tile.setScaleY(scaleY);
-                tile.setTranslationX(0f);
-                tile.setTranslationY(0f);
-            } else {
-                // Outside the drag, preserve the native card aspect ratio.
-                float scale = Math.min(width / (float) Math.max(1, nativeWidth),
-                        height / (float) Math.max(1, nativeHeight));
-                if (!(scale > 0) || Float.isInfinite(scale)) scale = 1;
-                tile.setScaleX(scale);
-                tile.setScaleY(scale);
-                tile.setTranslationX(Math.max(0f, (width - nativeWidth * scale) / 2f));
-                tile.setTranslationY(Math.max(0f, (height - nativeHeight * scale) / 2f));
-            }
+            float scale = Math.min(width / (float) Math.max(1, nativeWidth),
+                    height / (float) Math.max(1, nativeHeight));
+            if (!(scale > 0) || Float.isInfinite(scale)) scale = 1;
+            tile.setScaleX(scale);
+            tile.setScaleY(scale);
+            tile.setTranslationX(Math.max(0f, (width - nativeWidth * scale) / 2f));
+            tile.setTranslationY(Math.max(0f, (height - nativeHeight * scale) / 2f));
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             super.onLayout(changed, left, top, right, bottom);
-            // Card geometry is sampled only after the gesture. During the gesture the
-            // native child is intentionally frozen at its starting dimensions.
+            // The stock view is laid out at the live Host width during the gesture;
+            // its own layout logic controls the spacing between the fixed-size contents.
             if (resizePreview != null) return;
             CardMetrics metrics = api.cardMetrics();
             if (tile == null || owner == null || metrics == null) return;
@@ -521,7 +484,6 @@ final class NativePluginTile implements TileSource {
             if (tile == null && owner == null) return;
             View nativeView = tile;
             resizePreview = null;
-            previewNativeWidth = previewNativeHeight = 0;
             if (local != null) {
                 try {
                     if (owner != null) local.listen().invoke(owner, false);
