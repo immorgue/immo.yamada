@@ -270,7 +270,7 @@ final class NativePluginTile implements TileSource {
         }
     }
 
-    private record ResizePreview(int startWidth, int endWidth) {}
+    private record ResizePreview(int startWidth, int endWidth, int contentWidth, int contentHeight) {}
 
     private final class Host extends FrameLayout {
         private View tile;
@@ -298,7 +298,9 @@ final class NativePluginTile implements TileSource {
             if (getWidth() <= 0 || getHeight() <= 0) return;
             // Keep the real plug-in view attached. Its MATCH_PARENT bounds follow the
             // Host while dragging, so the native pill background and child layout reflow.
-            resizePreview = new ResizePreview(originalWidth, destinationWidth);
+            int contentWidth = Math.max(1, tile.getMeasuredWidth());
+            int contentHeight = Math.max(1, tile.getMeasuredHeight());
+            resizePreview = new ResizePreview(originalWidth, destinationWidth, contentWidth, contentHeight);
             requestLayout();
             invalidate();
         }
@@ -323,17 +325,20 @@ final class NativePluginTile implements TileSource {
             int width = getMeasuredWidth();
             int height = getMeasuredHeight();
             if (resizePreview != null) {
-                // Use the live Host dimensions. Never stretch the whole tile: the native
-                // child is laid out at the actual width, preserving icon/text dimensions
-                // while the plug-in's own layout distributes the additional space.
-                if (tile.getMeasuredWidth() != width || tile.getMeasuredHeight() != height) {
-                    tile.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+                // Keep the native tile at its original measured size while the finger is
+                // dragging. Some plug-in tiles temporarily hide/rebuild their contents
+                // when remeasured at intermediate widths; scaling the existing view keeps
+                // the bar continuously visible until the final span is committed.
+                int contentWidth = resizePreview.contentWidth();
+                int contentHeight = resizePreview.contentHeight();
+                if (tile.getMeasuredWidth() != contentWidth || tile.getMeasuredHeight() != contentHeight) {
+                    tile.measure(MeasureSpec.makeMeasureSpec(contentWidth, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(contentHeight, MeasureSpec.EXACTLY));
                 }
                 tile.setPivotX(0f);
                 tile.setPivotY(0f);
-                tile.setScaleX(1f);
-                tile.setScaleY(1f);
+                tile.setScaleX(width / (float) contentWidth);
+                tile.setScaleY(height / (float) contentHeight);
                 tile.setTranslationX(0f);
                 tile.setTranslationY(0f);
                 return;
