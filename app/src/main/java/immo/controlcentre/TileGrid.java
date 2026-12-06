@@ -1535,8 +1535,19 @@ final class TileGrid extends ViewGroup {
 
     /** 제어센터가 접히기 시작할 때 부른다: 펼친 폴더가 홈 화면 위에 남지 않도록 애니메이션과 함께 닫는다. */
     void dismissFolder() {
-        // 접히는 동안 폴더 카드가 홈 화면 위에 남지 않게 애니메이션 없이 바로 걷어낸다.
-        if (openFolder != null) closeFolder();
+        // 접히는 동안 폴더 카드가 홈 화면 위에 남지 않게 걷어내되, 바로 없애면 타일이 폴더로 튕겨 돌아가며
+        // 깜빡이므로 짧게 흐려진 뒤 닫는다. onPreDraw마다 불리므로 한 번만 시작한다.
+        FolderPanel panel = openFolder;
+        if (panel == null) return;
+        if (panel.retired || panel.dismissing) return;
+        panel.dismissing = true;
+        panel.cancelAnimation();
+        panel.cancelCardFade();
+        panel.setVisibility(VISIBLE);
+        panel.animate().cancel();
+        panel.animate().alpha(0f).setDuration(110).withEndAction(() -> {
+            if (openFolder == panel) closeFolder();
+        }).start();
     }
 
     private boolean folderHiddenForDialog;
@@ -1545,7 +1556,9 @@ final class TileGrid extends ViewGroup {
     void hideFolderForDialog() {
         FolderPanel panel = openFolder;
         if (panel == null || panel.closing || panel.retired) return;
+        if (panel.dismissing) return;
         folderHiddenForDialog = true;
+        panel.cancelCardFade();
         panel.animate().cancel();
         panel.animate().alpha(0f).setDuration(120).withEndAction(() -> {
             if (folderHiddenForDialog && openFolder == panel) panel.setVisibility(INVISIBLE);
@@ -1557,12 +1570,15 @@ final class TileGrid extends ViewGroup {
         if (!folderHiddenForDialog) return;
         folderHiddenForDialog = false;
         FolderPanel panel = openFolder;
-        if (panel == null || panel.retired) return;
+        if (panel == null || panel.retired || panel.dismissing) return;
         panel.animate().cancel();
         // 순정 상세 창은 닫히면서 이 타일 자리로 줄어드는데, 타일이 아직 투명(알파 0)이면 도착지가 없다고 보고
-        // 줄어들지 않고 제자리에서 사라진다. 그래서 카드를 바로 완전히 보이게 해 두고 창이 타일로 들어가게 한다.
+        // 줄어들지 않고 제자리에서 사라진다. 그래서 패널은 바로 완전히 보이게 해 두고 창이 타일로 들어가게 한다.
         panel.setVisibility(VISIBLE);
         panel.setAlpha(1f);
+        // 다만 반투명한 카드 바탕까지 바로 보이면 줄어드는 상세 창과 겹쳐 잔상처럼 깜빡이므로,
+        // 바탕은 창이 거의 줄어든 뒤에 서서히 나타나게 한다(타일은 그대로 보임).
+        panel.fadeCardIn(260, 180);
     }
 
     /** 바로 닫는다(목록 갱신·편집 전환 등). */
@@ -2016,6 +2032,33 @@ final class TileGrid extends ViewGroup {
         boolean pendingRemove;
         // 닫힌 뒤(더 이상 그리지도 배치하지도 않음)
         boolean retired;
+        // 제어센터가 접혀 흐려지며 닫히는 중
+        boolean dismissing;
+        // 카드 바탕 알파에 곱하는 값(상세 창이 닫힌 직후 바탕만 늦게 나타내기 위함)
+        float cardHold = 1f;
+        ValueAnimator cardFade;
+
+        void cancelCardFade() {
+            if (cardFade != null) cardFade.cancel();
+            cardFade = null;
+            cardHold = 1f;
+        }
+
+        void fadeCardIn(long delay, long duration) {
+            cancelCardFade();
+            cardHold = 0f;
+            applyProgress(progress);
+            ValueAnimator fade = ValueAnimator.ofFloat(0f, 1f);
+            cardFade = fade;
+            fade.setStartDelay(delay);
+            fade.setDuration(duration);
+            fade.addUpdateListener(a -> {
+                if (retired || cardFade != fade) return;
+                cardHold = (float) a.getAnimatedValue();
+                applyProgress(progress);
+            });
+            fade.start();
+        }
         // 카드와 똑같은 크기의 바탕 뷰: 순정 패널 재질은 붙은 뷰 크기를 기준으로 그려지므로 따로 둔다.
         final View cardBackground;
         NativeTile.PanelMaterial cardMaterial;
@@ -2223,6 +2266,7 @@ final class TileGrid extends ViewGroup {
                 float k = clampedProgress(t / FOLDER_CLOSE_HANDOFF);
                 dock = k * k * (3 - 2 * k);
             }
+            dock *= cardHold;
             if (cardBackground.getAlpha() != dock) cardBackground.setAlpha(dock);
             for (int i = 0; i < members.size(); i++) {
                 TileView member = members.get(i);
