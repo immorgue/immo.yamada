@@ -1559,8 +1559,10 @@ final class TileGrid extends ViewGroup {
         FolderPanel panel = openFolder;
         if (panel == null || panel.retired) return;
         panel.animate().cancel();
+        // 순정 상세 창은 닫히면서 이 타일 자리로 줄어드는데, 타일이 아직 투명(알파 0)이면 도착지가 없다고 보고
+        // 줄어들지 않고 제자리에서 사라진다. 그래서 카드를 바로 완전히 보이게 해 두고 창이 타일로 들어가게 한다.
         panel.setVisibility(VISIBLE);
-        panel.animate().alpha(1f).setDuration(240).start();
+        panel.setAlpha(1f);
     }
 
     /** 바로 닫는다(목록 갱신·편집 전환 등). */
