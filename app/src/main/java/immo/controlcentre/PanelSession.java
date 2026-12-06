@@ -286,9 +286,18 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
                     && !api.tracking.getBoolean(controller) && !api.closing.getBoolean(controller);
             // 뒤로가기 등으로 제어센터가 접히기 시작하면, 최상단에 붙은 폴더 패널도 같이 닫는다.
             // (isShown()이 false가 될 때까지 기다리면 홈 화면 위에 폴더가 잠깐 남는다)
-            // 길게 눌러 순정 상세 창이 뜨는 동안에도 '완전히 펼쳐진 상태'가 아니게 되므로, 그때는 닫지 않는다.
-            if (api.closing.getBoolean(controller)
-                    || (!(boolean) api.fullyExpanded.invoke(controller) && !detailDialogOpen)) {
+            boolean closingNow = api.closing.getBoolean(controller);
+            boolean expandedNow = (boolean) api.fullyExpanded.invoke(controller);
+            if (detailDialogOpen) {
+                // 닫힘 훅을 거치지 않고 상세 창이 사라진 경우(바깥 터치 등)를 대비한 보험.
+                long elapsed = android.os.SystemClock.uptimeMillis() - detailOpenedAt;
+                if ((!closingNow && expandedNow && elapsed > 700) || elapsed > 8000) {
+                    detailDialogOpen = false;
+                    grid.showFolderAfterDialog();
+                }
+            }
+            // 길게 눌러 순정 상세 창이 뜨는 동안에는 '접히는 중'으로 보지 않는다(폴더는 숨겼다가 다시 보여준다).
+            if (!detailDialogOpen && (closingNow || !expandedNow)) {
                 grid.dismissFolder();
             }
             boolean horizontalSwipe = nativeHorizontalSwipe
@@ -702,9 +711,17 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     }
 
     private volatile boolean detailDialogOpen;
+    private volatile long detailOpenedAt;
 
-    /** 순정 상세 창이 열리고 닫힐 때 불린다. */
-    void setDetailDialogOpen(boolean open) { detailDialogOpen = open; }
+    /** 순정 상세 창이 열리고 닫힐 때 불린다: 열리면 펼친 폴더를 숨기고, 닫히면 다시 보여준다. */
+    void setDetailDialogOpen(boolean open) {
+        detailDialogOpen = open;
+        if (open) detailOpenedAt = android.os.SystemClock.uptimeMillis();
+        grid.post(() -> {
+            if (open) grid.hideFolderForDialog();
+            else grid.showFolderAfterDialog();
+        });
+    }
 
     /** 순정 상세 창 애니메이션의 기준 뷰: 그리드에서 보이는 타일(없으면 null). */
     View dialogAnchor(View stock, String spec) { return grid.dialogAnchor(stock, spec); }

@@ -240,6 +240,7 @@ final class NativePluginTile implements TileSource {
     }
     void previewResize(View view, float width, int compactWidth, int expandedWidth, TileLayout.Span original) {
         if (!(view instanceof Host host) || host.tile == null || compactWidth == expandedWidth) return;
+        host.frameWidth = width;
         int originalWidth = original.equals(TileLayout.Span.WIDE) ? compactWidth : expandedWidth;
         if (host.resizePreview == null && Math.abs(width - originalWidth) >= 1) {
             TileLayout.Span destination = original.equals(TileLayout.Span.WIDE)
@@ -258,6 +259,7 @@ final class NativePluginTile implements TileSource {
 
     void finishResize(View view, TileLayout.Span size) {
         if (!(view instanceof Host host)) return;
+        host.frameWidth = 0;
         if (host.resizePreview == null) return;
         host.resizePreview = null;
         host.requestedSize = size;
@@ -299,6 +301,8 @@ final class NativePluginTile implements TileSource {
         private final Path pillClip = new Path();
         private ResizePreview resizePreview;
         private float resizeMix;
+        // 크기 조절 중 화면에 보이는 타일 폭(손가락을 따라 연속으로 변한다). 0이면 쓰지 않는다.
+        private float frameWidth;
         private TileLayout.Span requestedSize;
         // Unknown until the first mount: the stock plug-in may still hold another size (for example a
         // 4x1 layout from before), so the requested size is always applied once when it is mounted.
@@ -371,15 +375,15 @@ final class NativePluginTile implements TileSource {
                 super.dispatchDraw(canvas);
                 return;
             }
+            // 화면에 보이는 폭은 손가락을 따라가는 프레임 폭이다(뷰 자체의 폭과 다를 수 있다).
+            float visible = frameWidth > 0 ? frameWidth : getWidth();
+            float height = getHeight();
             int clip = canvas.save();
-            // Match the tile's pill shape so the right edge stays round while the size changes.
-            float radius = Math.min(getWidth(), getHeight()) / 2f;
-            pillClip.reset();
-            pillClip.addRoundRect(0, 0, getWidth(), getHeight(), radius, radius, Path.Direction.CW);
-            canvas.clipPath(pillClip);
+            // 보이는 폭 그대로의 알약으로 자른다: 오른쪽 끝이 각지지 않고, 폭이 연속으로 줄고 늘어난다.
+            clipPill(canvas, visible, height);
             if (preview.previous() == null) {
-                fitPreview(canvas, preview.startWidth());
-                clipPill(canvas, preview.startWidth(), getHeight());
+                fitPreview(canvas, preview.startWidth(), visible);
+                clipPill(canvas, preview.startWidth(), height);
                 super.dispatchDraw(canvas);
                 canvas.restoreToCount(clip);
                 return;
@@ -387,16 +391,17 @@ final class NativePluginTile implements TileSource {
             if (resizeMix < 1) {
                 Bitmap previous = preview.previous();
                 int saved = canvas.save();
-                fitPreview(canvas, previous.getWidth());
+                fitPreview(canvas, previous.getWidth(), visible);
                 clipPill(canvas, previous.getWidth(), previous.getHeight());
                 snapshotPaint.setAlpha(Math.round((1 - resizeMix) * 255));
                 canvas.drawBitmap(previous, 0f, 0f, snapshotPaint);
                 canvas.restoreToCount(saved);
             }
             if (resizeMix > 0) {
-                int layer = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(resizeMix * 255));
-                fitPreview(canvas, preview.endWidth());
-                clipPill(canvas, preview.endWidth(), getHeight());
+                int layer = canvas.saveLayerAlpha(0, 0, Math.max(getWidth(), visible), height,
+                        Math.round(resizeMix * 255));
+                fitPreview(canvas, preview.endWidth(), visible);
+                clipPill(canvas, preview.endWidth(), height);
                 super.dispatchDraw(canvas);
                 canvas.restoreToCount(layer);
             }
@@ -406,14 +411,14 @@ final class NativePluginTile implements TileSource {
         // 줄여 그린 레이어는 자기 크기의 알약으로 다시 자른다. 떠 둔 이미지는 모서리 둥글기가 빠진 사각형이라
         // 그대로 줄이면 오른쪽 끝이 각져 보인다.
         private void clipPill(Canvas canvas, float width, float height) {
-            float radius = height / 2f;
+            float radius = Math.min(width, height) / 2f;
             pillClip.reset();
             pillClip.addRoundRect(0, 0, width, height, radius, radius, Path.Direction.CW);
             canvas.clipPath(pillClip);
         }
 
-        private void fitPreview(Canvas canvas, int contentWidth) {
-            float scale = Math.min(1, getWidth() / (float) Math.max(1, contentWidth));
+        private void fitPreview(Canvas canvas, int contentWidth, float visibleWidth) {
+            float scale = Math.min(1, visibleWidth / (float) Math.max(1, contentWidth));
             canvas.translate(0, (1 - scale) * getHeight() / 2);
             canvas.scale(scale, scale);
         }

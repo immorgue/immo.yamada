@@ -1537,11 +1537,36 @@ final class TileGrid extends ViewGroup {
         if (openFolder != null) closeFolder();
     }
 
+    private boolean folderHiddenForDialog;
+
+    /** 꾹 눌러 순정 상세 창(팝업)이 열릴 때: 펼친 폴더 카드를 닫지 않고 잠깐 숨긴다. */
+    void hideFolderForDialog() {
+        FolderPanel panel = openFolder;
+        if (panel == null || panel.closing || panel.retired) return;
+        folderHiddenForDialog = true;
+        panel.animate().cancel();
+        panel.animate().alpha(0f).setDuration(120).withEndAction(() -> {
+            if (folderHiddenForDialog && openFolder == panel) panel.setVisibility(INVISIBLE);
+        }).start();
+    }
+
+    /** 상세 창이 닫히면 숨겼던 폴더 카드를 다시 보여준다. */
+    void showFolderAfterDialog() {
+        if (!folderHiddenForDialog) return;
+        folderHiddenForDialog = false;
+        FolderPanel panel = openFolder;
+        if (panel == null || panel.retired) return;
+        panel.animate().cancel();
+        panel.setVisibility(VISIBLE);
+        panel.animate().alpha(1f).setDuration(240).start();
+    }
+
     /** 바로 닫는다(목록 갱신·편집 전환 등). */
     void closeFolder() {
         FolderPanel panel = openFolder;
         if (panel == null) return;
         openFolder = null;
+        folderHiddenForDialog = false;
         panel.cancelAnimation();
         setFolderBackdrop(panel.folder, 0f);
         setRenderEffect(null);
