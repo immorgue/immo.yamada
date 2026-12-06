@@ -301,6 +301,10 @@ final class NativePluginTile implements TileSource {
         private final Map<View, Float> alphaBaseline = new WeakHashMap<>();
         private final Set<View> fadedViews = Collections.newSetFromMap(new WeakHashMap<>());
         private int guardWindows;
+        // The only view the stock plug-in was seen fading (logcat: com.android.systemui:id/row_layout).
+        // Resolved by name, never by number, so it survives firmware updates. If the name cannot be
+        // resolved, every view that fades is held instead.
+        private Integer fadeViewId;
         // Where the stock capsule sits inside the card layout (native px), so the clip and rim
         // follow the stock capsule edge instead of the Host bounds. cardHeight 0 = unknown.
         private float cardInsetX, cardInsetY, cardHeight;
@@ -397,11 +401,20 @@ final class NativePluginTile implements TileSource {
             }
         }
 
+        private int fadeViewId() {
+            if (fadeViewId == null) {
+                fadeViewId = tile == null ? 0 : tile.getResources().getIdentifier(
+                        "row_layout", "id", "com.android.systemui");
+            }
+            return fadeViewId;
+        }
+
         private void holdFadedViews(View view) {
             // A view that appeared after the snapshot has no baseline; assume it is meant to be opaque.
             Float recorded = alphaBaseline.get(view);
             float expected = recorded != null ? recorded : 1f;
-            if (view.getAlpha() != expected) {
+            int target = fadeViewId();
+            if ((target == 0 || view.getId() == target) && view.getAlpha() != expected) {
                 if (fadedViews.add(view)) {
                     Log.d(ControlCentreModule.TAG, "Stock plug-in fades " + view.getClass().getName()
                             + " (id=" + view.getId() + ", name=" + resourceName(view) + ") from " + expected);
