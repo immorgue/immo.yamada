@@ -253,6 +253,16 @@ final class NativePluginTile implements TileSource {
             float fraction = (width - preview.startWidth()) / (preview.endWidth() - preview.startWidth());
             float t = Math.max(0, Math.min(1, (fraction - .32f) / .36f));
             host.resizeMix = t * t * (3 - 2 * t);
+            // 순정 카드는 폭을 연속으로 바꾸지 못하고 두 배치(작은/넓은) 사이를 한 번에 바꾼다. 그래서 보이는 폭의
+            // 중간 지점에서만 배치를 바꾸고(떨림 방지용 여유 포함), 그 사이는 현재 배치를 가로로 늘이거나 줄여
+            // 오른쪽 끝이 손가락을 따라 끊김 없이 움직이게 한다.
+            TileLayout.Span wanted = host.requestedSize;
+            if (fraction > .53f) wanted = host.previewDestination;
+            else if (fraction < .47f) wanted = host.previewOriginal;
+            if (wanted != null && !wanted.equals(host.requestedSize)) {
+                host.requestedSize = wanted;
+                host.syncSize();
+            }
             host.invalidate();
         }
     }
@@ -304,6 +314,8 @@ final class NativePluginTile implements TileSource {
         // 크기 조절 중 화면에 보이는 타일 폭(손가락을 따라 연속으로 변한다). 0이면 쓰지 않는다.
         private float frameWidth;
         private TileLayout.Span requestedSize;
+        // 크기 조절 미리보기 동안의 시작/도착 배치
+        private TileLayout.Span previewOriginal, previewDestination;
         // Unknown until the first mount: the stock plug-in may still hold another size (for example a
         // 4x1 layout from before), so the requested size is always applied once when it is mounted.
         private TileLayout.Span appliedSize;
@@ -320,9 +332,25 @@ final class NativePluginTile implements TileSource {
             // 비트맵은 유리 질감이 빠져 어둡게 보이고, 두 레이어가 겹치는 구간에서 카드가 사라졌다.
             resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
             resizeMix = 1;
-            requestedSize = TileLayout.Span.FULL_WIDE;
-            syncSize();
+            previewOriginal = requestedSize;
+            previewDestination = destination;
+            // 처음부터 넓은 배치로 바꾸지 않는다: 바꾸는 시점은 previewResize가 정한다.
             requestLayout();
+        }
+
+        // 지금 순정 카드가 실제로 그리고 있는 폭(애니메이션 중이면 그 값). 알 수 없으면 0.
+        private float drawnCardWidth() {
+            CardMetrics metrics = api.cardMetrics();
+            if (tile == null || owner == null || metrics == null) return 0;
+            try {
+                if (metrics.card().invoke(owner, 0) instanceof View card) {
+                    float width = card.getWidth() * Math.abs(card.getScaleX());
+                    if (width > 0) return width;
+                }
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                // 아래 기본 폭을 쓴다.
+            }
+            return 0;
         }
 
         private Bitmap renderSnapshot(RenderNode content, int width, int height) {
@@ -360,6 +388,19 @@ final class NativePluginTile implements TileSource {
             int clip = canvas.save();
             // 보이는 폭 그대로의 알약으로 자르므로 오른쪽 끝이 항상 둥글고, 카드는 크기가 줄지 않는다.
             clipPill(canvas, visible, getHeight());
+            // 카드가 지금 그리는 폭을 보이는 폭에 맞춰 가로로만 늘이고 줄인다(왼쪽 기준). 이렇게 하면 알약 끝이 항상
+            // 손가락 위치에 있고, 카드가 모자라 가운데가 비거나 넘쳐 각진 단면이 보이는 일이 없다.
+            TileLayout.Span shown = requestedSize;
+            float natural = drawnCardWidth();
+            if (natural <= 0 && shown != null) {
+                natural = shown.equals(TileLayout.Span.FULL_WIDE)
+                        ? Math.max(preview.startWidth(), preview.endWidth())
+                        : Math.min(preview.startWidth(), preview.endWidth());
+            }
+            if (natural > 0) {
+                float stretch = Math.max(.5f, Math.min(2f, visible / natural));
+                canvas.scale(stretch, 1f, 0f, 0f);
+            }
             super.dispatchDraw(canvas);
             canvas.restoreToCount(clip);
         }
