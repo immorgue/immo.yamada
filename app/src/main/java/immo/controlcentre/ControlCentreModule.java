@@ -158,11 +158,13 @@ public final class ControlCentreModule extends XposedModule {
                     loader.loadClass("kotlin.jvm.functions.Function0"), callback);
             Method close = animator.getMethod("hideDetailToView", View.class, String.class, int.class);
             hooks.add(hook(open).intercept(chain -> {
+                for (PanelSession session : sessions.values()) session.setDetailDialogOpen(true);
                 View anchor = visibleTileAnchor(chain.getArg(0));
                 if (anchor == null) return chain.proceed();
                 return chain.proceed(new Object[]{anchor, chain.getArg(1), chain.getArg(2), chain.getArg(3)});
             }));
             hooks.add(hook(close).intercept(chain -> {
+                for (PanelSession session : sessions.values()) session.setDetailDialogOpen(false);
                 View anchor = visibleTileAnchor(chain.getArg(0));
                 if (anchor == null) return chain.proceed();
                 return chain.proceed(new Object[]{anchor, chain.getArg(1), chain.getArg(2)});

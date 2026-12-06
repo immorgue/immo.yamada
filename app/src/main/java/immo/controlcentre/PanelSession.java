@@ -286,7 +286,9 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
                     && !api.tracking.getBoolean(controller) && !api.closing.getBoolean(controller);
             // 뒤로가기 등으로 제어센터가 접히기 시작하면, 최상단에 붙은 폴더 패널도 같이 닫는다.
             // (isShown()이 false가 될 때까지 기다리면 홈 화면 위에 폴더가 잠깐 남는다)
-            if (api.closing.getBoolean(controller) || !(boolean) api.fullyExpanded.invoke(controller)) {
+            // 길게 눌러 순정 상세 창이 뜨는 동안에도 '완전히 펼쳐진 상태'가 아니게 되므로, 그때는 닫지 않는다.
+            if (api.closing.getBoolean(controller)
+                    || (!(boolean) api.fullyExpanded.invoke(controller) && !detailDialogOpen)) {
                 grid.dismissFolder();
             }
             boolean horizontalSwipe = nativeHorizontalSwipe
@@ -698,6 +700,11 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             return true;
         }
     }
+
+    private volatile boolean detailDialogOpen;
+
+    /** 순정 상세 창이 열리고 닫힐 때 불린다. */
+    void setDetailDialogOpen(boolean open) { detailDialogOpen = open; }
 
     /** 순정 상세 창 애니메이션의 기준 뷰: 그리드에서 보이는 타일(없으면 null). */
     View dialogAnchor(View stock, String spec) { return grid.dialogAnchor(stock, spec); }

@@ -379,6 +379,7 @@ final class NativePluginTile implements TileSource {
             canvas.clipPath(pillClip);
             if (preview.previous() == null) {
                 fitPreview(canvas, preview.startWidth());
+                clipPill(canvas, preview.startWidth(), getHeight());
                 super.dispatchDraw(canvas);
                 canvas.restoreToCount(clip);
                 return;
@@ -387,6 +388,7 @@ final class NativePluginTile implements TileSource {
                 Bitmap previous = preview.previous();
                 int saved = canvas.save();
                 fitPreview(canvas, previous.getWidth());
+                clipPill(canvas, previous.getWidth(), previous.getHeight());
                 snapshotPaint.setAlpha(Math.round((1 - resizeMix) * 255));
                 canvas.drawBitmap(previous, 0f, 0f, snapshotPaint);
                 canvas.restoreToCount(saved);
@@ -394,10 +396,20 @@ final class NativePluginTile implements TileSource {
             if (resizeMix > 0) {
                 int layer = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(resizeMix * 255));
                 fitPreview(canvas, preview.endWidth());
+                clipPill(canvas, preview.endWidth(), getHeight());
                 super.dispatchDraw(canvas);
                 canvas.restoreToCount(layer);
             }
             canvas.restoreToCount(clip);
+        }
+
+        // 줄여 그린 레이어는 자기 크기의 알약으로 다시 자른다. 떠 둔 이미지는 모서리 둥글기가 빠진 사각형이라
+        // 그대로 줄이면 오른쪽 끝이 각져 보인다.
+        private void clipPill(Canvas canvas, float width, float height) {
+            float radius = height / 2f;
+            pillClip.reset();
+            pillClip.addRoundRect(0, 0, width, height, radius, radius, Path.Direction.CW);
+            canvas.clipPath(pillClip);
         }
 
         private void fitPreview(Canvas canvas, int contentWidth) {
