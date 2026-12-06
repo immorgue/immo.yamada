@@ -1469,7 +1469,9 @@ final class TileGrid extends ViewGroup {
     // 순정 와이파이 상세처럼: 나머지 타일은 흐려지며 사라지고, 폴더가 그 자리에서 큰 카드로 커진다.
 
     private static final long FOLDER_OPEN_MS = 340;
-    private static final long FOLDER_CLOSE_MS = 260;
+    private static final long FOLDER_CLOSE_MS = 400;
+    // 닫힐 때 카드가 폴더 자리에 거의 닿는 구간(진행도 0~이 값)에서 카드와 폴더 타일을 서로 바꿔 보이게 한다.
+    private static final float FOLDER_CLOSE_HANDOFF = .32f;
 
     private void openFolder(TileView folder) {
         openFolder(folder, false);
@@ -1859,7 +1861,12 @@ final class TileGrid extends ViewGroup {
         for (TileView view : views) {
             if (view == gesture) continue;
             if (view == folder) {
-                view.setAlpha(progress > 0 ? 0f : 1f);
+                float folderAlpha = progress <= 0 ? 1f : 0f;
+                if (progress > 0 && openFolder != null && openFolder.closing) {
+                    float k = clampedProgress(1 - progress / FOLDER_CLOSE_HANDOFF);
+                    folderAlpha = k * k * (3 - 2 * k);
+                }
+                view.setAlpha(folderAlpha);
                 continue;
             }
             view.setAlpha(1 - progress);
@@ -2129,7 +2136,7 @@ final class TileGrid extends ViewGroup {
             animator.setDuration(duration);
             animator.setInterpolator(target > progress
                     ? new android.view.animation.PathInterpolator(.2f, .9f, .25f, 1.04f)
-                    : new android.view.animation.PathInterpolator(.4f, 0f, .6f, 1f));
+                    : new android.view.animation.PathInterpolator(.3f, 0f, .1f, 1f));
             animator.addUpdateListener(a -> applyProgress((float) a.getAnimatedValue()));
             animator.addListener(new android.animation.AnimatorListenerAdapter() {
                 private boolean cancelled;
@@ -2199,6 +2206,12 @@ final class TileGrid extends ViewGroup {
             box.set(lerp(startBox.left - shift, endBox.left, t), lerp(startBox.top - top, endBox.top, t),
                     lerp(startBox.right - shift, endBox.right, t), lerp(startBox.bottom - top, endBox.bottom, t));
             updateCardBackground(t);
+            float dock = 1f;
+            if (closing) {
+                float k = clampedProgress(t / FOLDER_CLOSE_HANDOFF);
+                dock = k * k * (3 - 2 * k);
+            }
+            if (cardBackground.getAlpha() != dock) cardBackground.setAlpha(dock);
             for (int i = 0; i < members.size(); i++) {
                 TileView member = members.get(i);
                 if (member == dragging) continue;
@@ -2221,7 +2234,7 @@ final class TileGrid extends ViewGroup {
                 member.setScaleY(scale);
                 member.setTranslationX(cx - scale * unit / 2f - member.getLeft());
                 member.setTranslationY(cy - scale * circleBase / 2f - member.getTop());
-                member.setAlpha(fromSize <= 0 ? Math.min(1f, t * 1.6f) : 1f);
+                member.setAlpha((fromSize <= 0 ? Math.min(1f, t * 1.6f) : 1f) * dock);
                 // 이름은 카드가 거의 펼쳐졌을 때 서서히 나타나고, 닫힐 때 먼저 서서히 사라진다.
                 if (member.tileNameHost != null) {
                     member.tileNameHost.setAlpha(Math.max(0f, Math.min(1f, (t - .55f) / .4f)));
