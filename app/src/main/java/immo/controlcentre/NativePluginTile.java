@@ -387,6 +387,16 @@ final class NativePluginTile implements TileSource {
             }
         }
 
+        private String resourceName(View view) {
+            if (view.getId() == View.NO_ID) return "none";
+            try {
+                return view.getResources().getResourcePackageName(view.getId()) + ":id/"
+                        + view.getResources().getResourceEntryName(view.getId());
+            } catch (RuntimeException unavailable) {
+                return "?";
+            }
+        }
+
         private void holdFadedViews(View view) {
             // A view that appeared after the snapshot has no baseline; assume it is meant to be opaque.
             Float recorded = alphaBaseline.get(view);
@@ -394,7 +404,7 @@ final class NativePluginTile implements TileSource {
             if (view.getAlpha() != expected) {
                 if (fadedViews.add(view)) {
                     Log.d(ControlCentreModule.TAG, "Stock plug-in fades " + view.getClass().getName()
-                            + " (id=" + view.getId() + ") from " + expected);
+                            + " (id=" + view.getId() + ", name=" + resourceName(view) + ") from " + expected);
                 }
                 view.setAlpha(expected);
             }
