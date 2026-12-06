@@ -3,8 +3,6 @@ package immo.controlcentre;
 import android.content.Context;
 import android.util.Log;
 import android.graphics.Outline;
-import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.view.ViewOutlineProvider;
 import android.view.View;
 import android.view.ViewGroup;
@@ -293,8 +291,6 @@ final class NativePluginTile implements TileSource {
         private int actualCardRight, actualCardBottom;
         private boolean editing;
         private ResizePreview resizePreview;
-        // Corner radius of the stock capsule, read from the stock card itself (-1 = not read yet).
-        private float stockRadius = -1f;
         private float previewScale = 1f, previewOffsetX, previewOffsetY;
         // The stock capsule card keeps a fixed width inside the plug-in layout. While dragging it is
         // widened/narrowed itself, so its own rounded background is the capsule (no clipped rectangle).
@@ -314,11 +310,30 @@ final class NativePluginTile implements TileSource {
             // resizing; it uses the stock capsule radius instead of a forced half-height.
             setOutlineProvider(new ViewOutlineProvider() {
                 @Override public void getOutline(View view, Outline outline) {
-                    if (stockOutline(outline)) return;
-                    float scale = tile != null && tile.getScaleX() > 0 ? tile.getScaleX() : 1f;
-                    float radius = stockRadius > 0 ? stockRadius * scale : view.getHeight() / 2f;
-                    radius = Math.min(radius, Math.min(view.getWidth(), view.getHeight()) / 2f);
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
+                    // Always a true capsule (radius = half the height) around the stock card, so
+                    // every width in between looks like the 2x1 and 4x1 end states.
+                    float left = 0, top = 0, right = view.getWidth(), bottom = view.getHeight();
+                    View card = sizedCard != null ? sizedCard : null;
+                    if (card != null && tile != null && card.getWidth() > 0 && card.getHeight() > 0) {
+                        float x = 0, y = 0;
+                        View current = card;
+                        while (current != tile && current.getParent() instanceof View parent) {
+                            x += current.getX();
+                            y += current.getY();
+                            current = parent;
+                        }
+                        if (current == tile) {
+                            float scale = tile.getScaleX() > 0 ? tile.getScaleX() : 1f;
+                            left = tile.getTranslationX() + x * scale;
+                            top = tile.getTranslationY() + y * scale;
+                            right = left + card.getWidth() * scale;
+                            bottom = top + card.getHeight() * scale;
+                        }
+                    }
+                    float height = bottom - top;
+                    if (height <= 0 || right <= left) return;
+                    outline.setRoundRect(Math.round(left), Math.round(top), Math.round(right),
+                            Math.round(bottom), height / 2f);
                 }
             });
             setClipToOutline(false);
@@ -328,7 +343,6 @@ final class NativePluginTile implements TileSource {
             if (getWidth() <= 0 || getHeight() <= 0) return;
             // Keep the real plug-in view attached. Its MATCH_PARENT bounds follow the
             // Host while dragging, so the native pill background and child layout reflow.
-            stockRadius = readStockRadius();
             // Remember how the card is scaled/placed right before the drag so the preview keeps
             // exactly the same size. Switching to an unscaled layout here made the card jump
             // slightly larger the moment the handle was pressed.
@@ -430,61 +444,6 @@ final class NativePluginTile implements TileSource {
                 lp.width = cardOriginalWidth;
                 card.setLayoutParams(lp);
             }
-        }
-
-        /** Uses the stock card's own outline (its real capsule shape) when it can be mapped 1:1. */
-        private boolean stockOutline(Outline target) {
-            CardMetrics metrics = api.cardMetrics();
-            if (metrics == null || owner == null || tile == null) return false;
-            try {
-                if (Math.abs(tile.getScaleX() - 1f) > .02f
-                        || !(metrics.card().invoke(owner, 0) instanceof View card)
-                        || card.getWidth() <= 0 || card.getHeight() <= 0) return false;
-                ViewOutlineProvider provider = card.getOutlineProvider();
-                if (provider == null) return false;
-                Outline source = new Outline();
-                provider.getOutline(card, source);
-                if (source.isEmpty() || !source.canClip() || source.getRadius() <= 0) return false;
-                float x = 0, y = 0;
-                View current = card;
-                while (current != tile && current.getParent() instanceof View parent) {
-                    x += current.getX();
-                    y += current.getY();
-                    current = parent;
-                }
-                if (current != tile) return false;
-                target.set(source);
-                target.offset(Math.round(x + tile.getTranslationX()), Math.round(y + tile.getTranslationY()));
-                return true;
-            } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                return false;
-            }
-        }
-
-        /** Reads the corner radius the stock card uses for its capsule, measured at rest. */
-        private float readStockRadius() {
-            CardMetrics metrics = api.cardMetrics();
-            if (metrics != null && owner != null) {
-                try {
-                    if (metrics.card().invoke(owner, 0) instanceof View card) {
-                        ViewOutlineProvider provider = card.getOutlineProvider();
-                        if (provider != null && card.getWidth() > 0 && card.getHeight() > 0) {
-                            Outline outline = new Outline();
-                            provider.getOutline(card, outline);
-                            float radius = outline.getRadius();
-                            if (radius > 0) return radius;
-                        }
-                        Drawable background = card.getBackground();
-                        if (background instanceof GradientDrawable gradient) {
-                            float radius = gradient.getCornerRadius();
-                            if (radius > 0) return radius;
-                        }
-                    }
-                } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                    // Fall back to a capsule radius below.
-                }
-            }
-            return getHeight() / 2f;
         }
 
         @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -693,7 +652,6 @@ final class NativePluginTile implements TileSource {
                 return;
             }
             tile = null;
-            stockRadius = -1f;
             actualCardRight = actualCardBottom = 0;
             nativeView.setScaleX(stockScaleX);
             nativeView.setScaleY(stockScaleY);
