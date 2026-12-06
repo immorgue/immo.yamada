@@ -13,6 +13,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.Consumer;
@@ -251,6 +252,7 @@ final class NativePluginTile implements TileSource {
         if (host.resizePreview == null) return;
         host.resizePreview = null;
         host.requestedSize = size;
+        host.beginFadeGuard();
         host.syncSize();
         host.keepOpaque(400);
         host.requestLayout();
@@ -294,6 +296,11 @@ final class NativePluginTile implements TileSource {
         private ResizePreview resizePreview;
         private float previewScale = 1f, previewOffsetX, previewOffsetY;
         private int previewFixedWidth;
+        // Fade guard: alpha of every view in the stock card right before setNewSize(), plus the
+        // views that were actually seen fading afterwards. Only those views are held in place.
+        private final Map<View, Float> alphaBaseline = new WeakHashMap<>();
+        private final Set<View> fadedViews = Collections.newSetFromMap(new WeakHashMap<>());
+        private int guardWindows;
         // Where the stock capsule sits inside the card layout (native px), so the clip and rim
         // follow the stock capsule edge instead of the Host bounds. cardHeight 0 = unknown.
         private float cardInsetX, cardInsetY, cardHeight;
@@ -341,6 +348,7 @@ final class NativePluginTile implements TileSource {
             // 2x1 card was stretched with its 2x1 layout and could vanish until release, while a
             // 4x1 card dragged smaller stayed visible.
             if (api.sizing() != null && !TileLayout.Span.FULL_WIDE.equals(appliedSize)) {
+                beginFadeGuard();
                 applySize(TileLayout.Span.FULL_WIDE);
                 actualCardRight = actualCardBottom = 0;
                 keepOpaque(400);
@@ -356,29 +364,62 @@ final class NativePluginTile implements TileSource {
 
 
         /**
-         * The stock plug-in fades its own content out and back in when setNewSize() changes the
-         * layout. For a short window after the resync, keep the card opaque so that fade never
-         * shows as a blink.
+         * The stock plug-in fades some of its views out and back in when setNewSize() changes the
+         * layout. Instead of forcing a fixed set of views opaque, remember the alpha of every view
+         * before the resize, then watch which views the plug-in actually fades and hold only those
+         * at their original alpha for a short window. Views that never change alpha are not touched.
+         * Must be called right before the size change that causes the fade.
          */
+        private void beginFadeGuard() {
+            if (tile == null) return;
+            if (guardWindows == 0) {
+                alphaBaseline.clear();
+                fadedViews.clear();
+            }
+            recordAlpha(tile);
+        }
+
+        private void recordAlpha(View view) {
+            // putIfAbsent: a view already recorded by a running window may be mid-fade now.
+            alphaBaseline.putIfAbsent(view, view.getAlpha());
+            if (view instanceof ViewGroup group) {
+                for (int i = 0; i < group.getChildCount(); i++) recordAlpha(group.getChildAt(i));
+            }
+        }
+
+        private void holdFadedViews(View view) {
+            // A view that appeared after the snapshot has no baseline; assume it is meant to be opaque.
+            Float recorded = alphaBaseline.get(view);
+            float expected = recorded != null ? recorded : 1f;
+            if (view.getAlpha() != expected) {
+                if (fadedViews.add(view)) {
+                    Log.d(ControlCentreModule.TAG, "Stock plug-in fades " + view.getClass().getName()
+                            + " (id=" + view.getId() + ") from " + expected);
+                }
+                view.setAlpha(expected);
+            }
+            if (view instanceof ViewGroup group) {
+                for (int i = 0; i < group.getChildCount(); i++) holdFadedViews(group.getChildAt(i));
+            }
+        }
+
         private void keepOpaque(long millis) {
             if (tile == null) return;
             final long until = android.os.SystemClock.uptimeMillis() + millis;
+            guardWindows++;
             getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
                 @Override public boolean onPreDraw() {
                     if (tile == null || android.os.SystemClock.uptimeMillis() > until) {
                         android.view.ViewTreeObserver observer = getViewTreeObserver();
                         if (observer.isAlive()) observer.removeOnPreDrawListener(this);
+                        if (--guardWindows <= 0) {
+                            guardWindows = 0;
+                            alphaBaseline.clear();
+                            fadedViews.clear();
+                        }
                         return true;
                     }
-                    tile.setAlpha(1f);
-                    CardMetrics metrics = api.cardMetrics();
-                    if (metrics != null && owner != null) {
-                        try {
-                            if (metrics.card().invoke(owner, 0) instanceof View card) card.setAlpha(1f);
-                        } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                            // Only the root is kept opaque then.
-                        }
-                    }
+                    holdFadedViews(tile);
                     return true;
                 }
             });
@@ -627,6 +668,9 @@ final class NativePluginTile implements TileSource {
             if (tile == null && owner == null) return;
             View nativeView = tile;
             resizePreview = null;
+            guardWindows = 0;
+            alphaBaseline.clear();
+            fadedViews.clear();
             setClipToOutline(false);
             if (local != null) {
                 try {
