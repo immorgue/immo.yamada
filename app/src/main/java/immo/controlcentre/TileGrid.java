@@ -1636,8 +1636,15 @@ final class TileGrid extends ViewGroup {
             if (renderer == null || !renderer.isShown()) continue;
             if (best == null || renderer.getAlpha() > best.getAlpha()) best = renderer;
         }
+        if (best == null) {
+            // 폴더 카드가 잠깐 숨겨져 있어도 자리는 잡혀 있으므로, 배치된 타일 뷰를 그대로 도착지로 쓴다.
+            for (View renderer : view.renderers) {
+                if (renderer == null || renderer.getWidth() <= 0 || !renderer.isAttachedToWindow()) continue;
+                if (best == null || renderer.getAlpha() > best.getAlpha()) best = renderer;
+            }
+        }
         if (best != null) return tile.dialogAnchor(best);
-        // 폴더 안에서 따로 그려지지 않는 타일(접힌 폴더의 넘친 칸 등)은 그 폴더 타일로 돌아가게 한다.
+        // 어디에도 그려지지 않는 타일(접힌 폴더의 넘친 칸 등)만 마지막으로 그 폴더 타일로 돌아가게 한다.
         TileView folder = view.owner;
         return folder != null && folder.isShown() ? folder : null;
     }

@@ -717,10 +717,14 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     void setDetailDialogOpen(boolean open) {
         detailDialogOpen = open;
         if (open) detailOpenedAt = android.os.SystemClock.uptimeMillis();
-        grid.post(() -> {
+        Runnable apply = () -> {
             if (open) grid.hideFolderForDialog();
             else grid.showFolderAfterDialog();
-        });
+        };
+        // 닫을 때는 곧바로 보여 준다: 나중에 보이면 순정 닫힘 애니메이션이 도착지 타일을 찾는 순간에는
+        // 폴더 카드가 아직 숨겨져 있어 엉뚱한 곳(폴더 타일)으로 줄어든다.
+        if (!open && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) apply.run();
+        else grid.post(apply);
     }
 
     /** 순정 상세 창 애니메이션의 기준 뷰: 그리드에서 보이는 타일(없으면 null). */
