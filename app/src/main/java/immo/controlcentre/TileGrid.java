@@ -1636,7 +1636,10 @@ final class TileGrid extends ViewGroup {
             if (renderer == null || !renderer.isShown()) continue;
             if (best == null || renderer.getAlpha() > best.getAlpha()) best = renderer;
         }
-        return best == null ? null : tile.dialogAnchor(best);
+        if (best != null) return tile.dialogAnchor(best);
+        // 폴더 안에서 따로 그려지지 않는 타일(접힌 폴더의 넘친 칸 등)은 그 폴더 타일로 돌아가게 한다.
+        TileView folder = view.owner;
+        return folder != null && folder.isShown() ? folder : null;
     }
 
     private NativeTile anyNativeTile() {
