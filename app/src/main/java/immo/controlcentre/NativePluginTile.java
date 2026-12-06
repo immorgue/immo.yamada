@@ -249,11 +249,15 @@ final class NativePluginTile implements TileSource {
         if (!(view instanceof Host host)) return;
         if (host.resizePreview == null) return;
         host.resizePreview = null;
-        host.setClipToOutline(false);
         host.requestedSize = size;
         host.syncSize();
         host.requestLayout();
         host.invalidate();
+        // Keep the capsule clip through the resync so the stock card never flashes a square
+        // edge while it switches from the 4x1 to the 2x1 layout.
+        host.postDelayed(() -> {
+            if (host.resizePreview == null) host.setClipToOutline(false);
+        }, 250);
     }
 
     @Override public void stop() {}
@@ -303,7 +307,9 @@ final class NativePluginTile implements TileSource {
             // resizing; it uses the stock capsule radius instead of a forced half-height.
             setOutlineProvider(new ViewOutlineProvider() {
                 @Override public void getOutline(View view, Outline outline) {
-                    float radius = stockRadius > 0 ? stockRadius : view.getHeight() / 2f;
+                    if (stockOutline(outline)) return;
+                    float scale = tile != null && tile.getScaleX() > 0 ? tile.getScaleX() : 1f;
+                    float radius = stockRadius > 0 ? stockRadius * scale : view.getHeight() / 2f;
                     radius = Math.min(radius, Math.min(view.getWidth(), view.getHeight()) / 2f);
                     outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radius);
                 }
@@ -336,6 +342,36 @@ final class NativePluginTile implements TileSource {
             invalidate();
         }
 
+
+
+        /** Uses the stock card's own outline (its real capsule shape) when it can be mapped 1:1. */
+        private boolean stockOutline(Outline target) {
+            CardMetrics metrics = api.cardMetrics();
+            if (metrics == null || owner == null || tile == null) return false;
+            try {
+                if (Math.abs(tile.getScaleX() - 1f) > .02f
+                        || !(metrics.card().invoke(owner, 0) instanceof View card)
+                        || card.getWidth() <= 0 || card.getHeight() <= 0) return false;
+                ViewOutlineProvider provider = card.getOutlineProvider();
+                if (provider == null) return false;
+                Outline source = new Outline();
+                provider.getOutline(card, source);
+                if (source.isEmpty() || !source.canClip()) return false;
+                float x = 0, y = 0;
+                View current = card;
+                while (current != tile && current.getParent() instanceof View parent) {
+                    x += current.getX();
+                    y += current.getY();
+                    current = parent;
+                }
+                if (current != tile) return false;
+                target.set(source);
+                target.offset(Math.round(x + tile.getTranslationX()), Math.round(y + tile.getTranslationY()));
+                return true;
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                return false;
+            }
+        }
 
         /** Reads the corner radius the stock card uses for its capsule, measured at rest. */
         private float readStockRadius() {
