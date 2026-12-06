@@ -158,38 +158,18 @@ public final class ControlCentreModule extends XposedModule {
                     loader.loadClass("kotlin.jvm.functions.Function0"), callback);
             Method close = animator.getMethod("hideDetailToView", View.class, String.class, int.class);
             hooks.add(hook(open).intercept(chain -> {
-                for (PanelSession session : sessions.values()) session.setDetailDialogOpen(true);
-                // 닫을 때 같은 타일로 돌아가도록 어느 타일에서 열렸는지 기억해 둔다.
-                if (chain.getArg(0) instanceof View source && source.getTag() instanceof String openedSpec) {
-                    lastDialogSpec = openedSpec;
-                }
                 View anchor = visibleTileAnchor(chain.getArg(0));
                 if (anchor == null) return chain.proceed();
                 return chain.proceed(new Object[]{anchor, chain.getArg(1), chain.getArg(2), chain.getArg(3)});
             }));
             hooks.add(hook(close).intercept(chain -> {
-                for (PanelSession session : sessions.values()) session.setDetailDialogOpen(false);
-                // 순정이 넘기는 뷰는 닫는 방식(손가락이 닿은 위치 등)에 따라 달라져 도착지를 못 찾는 일이 있었다.
-                // 그래서 넘겨받은 뷰 → 넘겨받은 문자열 → 열 때 기억해 둔 타일 순서로 찾는다.
                 View anchor = visibleTileAnchor(chain.getArg(0));
-                if (anchor == null && chain.getArg(1) instanceof String given) anchor = anchorForSpec(given);
-                if (anchor == null && lastDialogSpec != null) anchor = anchorForSpec(lastDialogSpec);
                 if (anchor == null) return chain.proceed();
                 return chain.proceed(new Object[]{anchor, chain.getArg(1), chain.getArg(2)});
             }));
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             log(Log.DEBUG, TAG, "Native detail animation anchor is unavailable", unavailable);
         }
-    }
-
-    private volatile String lastDialogSpec;
-
-    private View anchorForSpec(String spec) {
-        for (PanelSession session : sessions.values()) {
-            View anchor = session.dialogAnchor(null, spec);
-            if (anchor != null) return anchor;
-        }
-        return null;
     }
 
     private View visibleTileAnchor(Object source) {

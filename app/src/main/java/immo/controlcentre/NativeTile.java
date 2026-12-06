@@ -21,10 +21,6 @@ import java.util.function.Supplier;
 
 final class NativeTile implements TileSource {
     private static final String RINGER_MODE = "ringermode";
-    /** Bare on/off captions the system may supply; they are replaced by the tile's real state. */
-    private static final java.util.Set<String> PLAIN_ON_OFF = java.util.Set.of(
-            "on", "off", "켬", "끔", "켜짐", "꺼짐", "вкл.", "вкл", "выкл.", "выкл",
-            "开", "关", "开启", "关闭", "オン", "オフ");
 
     static final class Api {
         final Class<?> callback, toggleState;
@@ -240,9 +236,8 @@ final class NativeTile implements TileSource {
         }
     }
 
-    /** 순정 미디어 패널 재질(바탕 층 + 테마 층). */
-    record PanelMaterial(Object base, Object theme, Drawable baseLayer, Drawable themeLayer) {}
-    private final Map<View, PanelMaterial> squareMaterials = new IdentityHashMap<>();
+    private record MediaMaterial(Object base, Object theme, Drawable baseLayer, Drawable themeLayer) {}
+    private final Map<View, MediaMaterial> squareMaterials = new IdentityHashMap<>();
 
     static final class NativeOutline {
         private record Override(Object stock, Object custom, float radius) {}
@@ -419,36 +414,7 @@ final class NativeTile implements TileSource {
 
     void releaseSquareSurface(View surface) { squareMaterials.remove(surface); }
 
-    /** 주어진 뷰에 입힐 순정 패널 재질을 만든다. 이전 재질이 아직 유효하면 그대로 돌려준다. 못 만들면 null. */
-    PanelMaterial panelMaterial(View host, PanelMaterial previous) {
-        SquareMaterial style = api.squareMaterial;
-        if (style == null || host == null) return null;
-        try {
-            Object base = style.mediaValue.invoke(style.mediaBackground);
-            Object theme = style.mediaValue.invoke(style.mediaTheme);
-            if (previous != null && previous.base() == base && previous.theme() == theme) return previous;
-            Drawable nextBase = style.material(base, host, true);
-            if (nextBase == null) return null;
-            return new PanelMaterial(base, theme, nextBase, style.material(theme, host, false));
-        } catch (ReflectiveOperationException | RuntimeException error) {
-            Log.w(ControlCentreModule.TAG, "Unable to build the panel material", error);
-            return null;
-        }
-    }
-
-    /** 순정 미디어 패널의 외곽선. 뷰 외곽선으로 쓸 수 없으면 null. */
-    android.view.ViewOutlineProvider panelOutline() {
-        SquareMaterial style = api.squareMaterial;
-        if (style == null) return null;
-        try {
-            Object outline = style.mediaValue.invoke(style.mediaOutline);
-            return outline instanceof android.view.ViewOutlineProvider provider ? provider : null;
-        } catch (ReflectiveOperationException | RuntimeException error) {
-            return null;
-        }
-    }
-
-    float updateSquareMaterial(View renderer, float fallbackRadius) {
+    private float updateSquareMaterial(View renderer, float fallbackRadius) {
         SquareMaterial style = api.squareMaterial;
         if (style == null) return fallbackRadius;
         try {
@@ -458,7 +424,7 @@ final class NativeTile implements TileSource {
             Drawable drawable = (Drawable) style.transitionDrawable.invoke(renderer);
             DrawableWrapper bg = (DrawableWrapper) style.backgroundLayer.invoke(renderer);
             DrawableWrapper fg = (DrawableWrapper) style.themeLayer.invoke(renderer);
-            PanelMaterial material = squareMaterials.get(renderer);
+            MediaMaterial material = squareMaterials.get(renderer);
             if (material == null || material.base() != base || material.theme() != theme
                     || bg.getDrawable() != material.baseLayer() || fg.getDrawable() != material.themeLayer()) {
                 View host = (View) style.backgroundView.invoke(renderer);
@@ -467,7 +433,7 @@ final class NativeTile implements TileSource {
                 if (nextBase != null) {
                     bg.setDrawable(nextBase);
                     fg.setDrawable(nextTheme);
-                    squareMaterials.put(renderer, new PanelMaterial(base, theme, nextBase, nextTheme));
+                    squareMaterials.put(renderer, new MediaMaterial(base, theme, nextBase, nextTheme));
                 }
             }
             if (style.pathProvider.invoke(drawable) != outline) {
@@ -591,6 +557,10 @@ final class NativeTile implements TileSource {
             // Stock behaviour for every on/off tile: nothing while it is off, whatever text the system
             // supplied. (Unavailable tiles, state 0, and non-toggle tiles keep their own text.)
             if (toggle && value != 0 && !active) status = "";
+            Log.d(ControlCentreModule.TAG, "Tile status: label=" + label + " state=" + value
+                    + " toggle=" + toggle + " secondary=" + api.secondary.get(state)
+                    + " labelDesc=" + api.vendorDescription.get(state)
+                    + " stateDescription=" + api.stateDescription.get(state) + " shown=" + status);
             Object icon = api.icon.get(state);
             Supplier<?> supplier = (Supplier<?>) api.iconSupplier.get(state);
             if (supplier != null) {
@@ -641,6 +611,11 @@ final class NativeTile implements TileSource {
             Log.w(ControlCentreModule.TAG, "System tile action failed", error);
         }
     }
+
+    /** Bare on/off captions the system may supply; they are replaced by the tile's real state. */
+    private static final java.util.Set<String> PLAIN_ON_OFF = java.util.Set.of(
+            "on", "off", "켬", "끔", "켜짐", "꺼짐", "вкл.", "вкл", "выкл.", "выкл",
+            "开", "关", "开启", "关闭", "オン", "オフ");
 
     private static String language(Context context) {
         return context.getResources().getConfiguration().getLocales().get(0).getLanguage();

@@ -5,7 +5,6 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.HardwareRenderer;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.RenderNode;
 import android.hardware.HardwareBuffer;
@@ -26,10 +25,6 @@ import java.util.function.Consumer;
 final class NativePluginTile implements TileSource {
     static final String DEVICE_SPEC = "innerFake_device";
     private static final Set<Object> MOUNTED_HOLDERS = Collections.newSetFromMap(new WeakHashMap<>());
-    // 크기 조절 시작 때 이전 레이아웃을 화면 밖에서 비트맵으로 떠서 크로스페이드한다(원래 동작).
-    // false로 두면 비트맵 없이 살아 있는 타일을 줄여 그리지만, 크기 조절 내내 쓰도록 만든 경로가 아니라
-    // 잘림·빈 타일이 생기므로 true로 둔다.
-    private static final boolean SNAPSHOT_CROSSFADE = true;
 
     static boolean isMounted(Object holder) {
         return MOUNTED_HOLDERS.contains(holder);
@@ -240,7 +235,6 @@ final class NativePluginTile implements TileSource {
     }
     void previewResize(View view, float width, int compactWidth, int expandedWidth, TileLayout.Span original) {
         if (!(view instanceof Host host) || host.tile == null || compactWidth == expandedWidth) return;
-        host.frameWidth = width;
         int originalWidth = original.equals(TileLayout.Span.WIDE) ? compactWidth : expandedWidth;
         if (host.resizePreview == null && Math.abs(width - originalWidth) >= 1) {
             TileLayout.Span destination = original.equals(TileLayout.Span.WIDE)
@@ -253,23 +247,12 @@ final class NativePluginTile implements TileSource {
             float fraction = (width - preview.startWidth()) / (preview.endWidth() - preview.startWidth());
             float t = Math.max(0, Math.min(1, (fraction - .32f) / .36f));
             host.resizeMix = t * t * (3 - 2 * t);
-            // 순정 카드는 폭을 연속으로 바꾸지 못하고 두 배치(작은/넓은) 사이를 한 번에 바꾼다. 그래서 보이는 폭의
-            // 중간 지점에서만 배치를 바꾸고(떨림 방지용 여유 포함), 그 사이는 현재 배치를 가로로 늘이거나 줄여
-            // 오른쪽 끝이 손가락을 따라 끊김 없이 움직이게 한다.
-            TileLayout.Span wanted = host.requestedSize;
-            if (fraction > .53f) wanted = host.previewDestination;
-            else if (fraction < .47f) wanted = host.previewOriginal;
-            if (wanted != null && !wanted.equals(host.requestedSize)) {
-                host.requestedSize = wanted;
-                host.syncSize();
-            }
             host.invalidate();
         }
     }
 
     void finishResize(View view, TileLayout.Span size) {
         if (!(view instanceof Host host)) return;
-        host.frameWidth = 0;
         if (host.resizePreview == null) return;
         host.resizePreview = null;
         host.requestedSize = size;
@@ -304,21 +287,14 @@ final class NativePluginTile implements TileSource {
         private ViewGroup.LayoutParams params;
         private Object owner;
         private int index;
-        private float stockScaleX, stockScaleY, stockPivotX, stockPivotY, stockTranslationX, stockTranslationY;
+        private float stockScaleX, stockScaleY, stockPivotX, stockPivotY;
         private int actualCardRight, actualCardBottom;
         private boolean editing;
         private final Paint snapshotPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-        private final Path pillClip = new Path();
         private ResizePreview resizePreview;
         private float resizeMix;
-        // 크기 조절 중 화면에 보이는 타일 폭(손가락을 따라 연속으로 변한다). 0이면 쓰지 않는다.
-        private float frameWidth;
         private TileLayout.Span requestedSize;
-        // 크기 조절 미리보기 동안의 시작/도착 배치
-        private TileLayout.Span previewOriginal, previewDestination;
-        // Unknown until the first mount: the stock plug-in may still hold another size (for example a
-        // 4x1 layout from before), so the requested size is always applied once when it is mounted.
-        private TileLayout.Span appliedSize;
+        private TileLayout.Span appliedSize = span;
 
         Host(TileLayout.Span size) {
             super(context);
@@ -328,29 +304,29 @@ final class NativePluginTile implements TileSource {
 
         private void startPreview(int originalWidth, TileLayout.Span destination, int destinationWidth) {
             if (getWidth() <= 0 || getHeight() <= 0) return;
-            // 비트맵/투명도 레이어 대신 실제 카드를 큰 레이아웃으로 두고, 보이는 폭만큼 알약으로 잘라 보여 준다.
-            // 비트맵은 유리 질감이 빠져 어둡게 보이고, 두 레이어가 겹치는 구간에서 카드가 사라졌다.
-            resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
-            resizeMix = 1;
-            previewOriginal = requestedSize;
-            previewDestination = destination;
-            // 처음부터 넓은 배치로 바꾸지 않는다: 바꾸는 시점은 previewResize가 정한다.
-            requestLayout();
-        }
-
-        // 지금 순정 카드가 실제로 그리고 있는 폭(애니메이션 중이면 그 값). 알 수 없으면 0.
-        private float drawnCardWidth() {
-            CardMetrics metrics = api.cardMetrics();
-            if (tile == null || owner == null || metrics == null) return 0;
+            RenderNode previous = new RenderNode("My Devices resize");
+            previous.setPosition(0, 0, getWidth(), getHeight());
+            Canvas canvas = previous.beginRecording();
             try {
-                if (metrics.card().invoke(owner, 0) instanceof View card) {
-                    float width = card.getWidth() * Math.abs(card.getScaleX());
-                    if (width > 0) return width;
-                }
-            } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                // 아래 기본 폭을 쓴다.
+                canvas.translate(tile.getX(), tile.getY());
+                canvas.scale(tile.getScaleX(), tile.getScaleY());
+                tile.draw(canvas);
+            } catch (RuntimeException unavailable) {
+                Log.d(ControlCentreModule.TAG, "Unable to record the outgoing My Devices layout", unavailable);
+                resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
+                return;
+            } finally {
+                previous.endRecording();
             }
-            return 0;
+            Bitmap snapshot = renderSnapshot(previous, getWidth(), getHeight());
+            if (snapshot == null) {
+                resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
+                return;
+            }
+            resizePreview = new ResizePreview(snapshot, originalWidth, destinationWidth);
+            resizeMix = 0;
+            requestedSize = destination;
+            syncSize();
         }
 
         private Bitmap renderSnapshot(RenderNode content, int width, int height) {
@@ -379,50 +355,44 @@ final class NativePluginTile implements TileSource {
 
         @Override protected void dispatchDraw(Canvas canvas) {
             ResizePreview preview = resizePreview;
-            if (preview == null) {
+            if (preview == null || !canvas.isHardwareAccelerated()) {
                 super.dispatchDraw(canvas);
                 return;
             }
-            float widest = Math.max(preview.startWidth(), preview.endWidth());
-            float visible = frameWidth > 0 ? Math.min(frameWidth, widest) : Math.min(getWidth(), widest);
             int clip = canvas.save();
-            // 보이는 폭 그대로의 알약으로 자르므로 오른쪽 끝이 항상 둥글고, 카드는 크기가 줄지 않는다.
-            clipPill(canvas, visible, getHeight());
-            // 카드가 지금 그리는 폭을 보이는 폭에 맞춰 가로로만 늘이고 줄인다(왼쪽 기준). 이렇게 하면 알약 끝이 항상
-            // 손가락 위치에 있고, 카드가 모자라 가운데가 비거나 넘쳐 각진 단면이 보이는 일이 없다.
-            TileLayout.Span shown = requestedSize;
-            float natural = drawnCardWidth();
-            if (natural <= 0 && shown != null) {
-                natural = shown.equals(TileLayout.Span.FULL_WIDE)
-                        ? Math.max(preview.startWidth(), preview.endWidth())
-                        : Math.min(preview.startWidth(), preview.endWidth());
+            if (preview.previous() == null) {
+                fitPreview(canvas, preview.startWidth());
+                super.dispatchDraw(canvas);
+                canvas.restoreToCount(clip);
+                return;
             }
-            if (natural > 0) {
-                float stretch = Math.max(.5f, Math.min(2f, visible / natural));
-                canvas.scale(stretch, 1f, 0f, 0f);
+            canvas.clipRect(0, 0, getWidth(), getHeight());
+            if (resizeMix < 1) {
+                Bitmap previous = preview.previous();
+                int saved = canvas.save();
+                fitPreview(canvas, previous.getWidth());
+                snapshotPaint.setAlpha(Math.round((1 - resizeMix) * 255));
+                canvas.drawBitmap(previous, 0f, 0f, snapshotPaint);
+                canvas.restoreToCount(saved);
             }
-            super.dispatchDraw(canvas);
+            if (resizeMix > 0) {
+                int layer = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(resizeMix * 255));
+                fitPreview(canvas, preview.endWidth());
+                super.dispatchDraw(canvas);
+                canvas.restoreToCount(layer);
+            }
             canvas.restoreToCount(clip);
         }
 
-        // 줄여 그린 레이어는 자기 크기의 알약으로 다시 자른다. 떠 둔 이미지는 모서리 둥글기가 빠진 사각형이라
-        // 그대로 줄이면 오른쪽 끝이 각져 보인다.
-        private void clipPill(Canvas canvas, float width, float height) {
-            float radius = Math.min(width, height) / 2f;
-            pillClip.reset();
-            pillClip.addRoundRect(0, 0, width, height, radius, radius, Path.Direction.CW);
-            canvas.clipPath(pillClip);
-        }
-
-        private void fitPreview(Canvas canvas, int contentWidth, float visibleWidth) {
-            float scale = Math.min(1, visibleWidth / (float) Math.max(1, contentWidth));
+        private void fitPreview(Canvas canvas, int contentWidth) {
+            float scale = Math.min(1, getWidth() / (float) Math.max(1, contentWidth));
             canvas.translate(0, (1 - scale) * getHeight() / 2);
             canvas.scale(scale, scale);
         }
 
         private int previewViewportWidth(int width) {
             if (resizePreview == null) return width;
-            return Math.max(resizePreview.startWidth(), resizePreview.endWidth());
+            return resizePreview.previous() == null ? resizePreview.startWidth() : resizePreview.endWidth();
         }
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -459,19 +429,12 @@ final class NativePluginTile implements TileSource {
                     nativeHeight = Math.max(nativeHeight, childHeight);
                 }
             }
-            // Keep the stock card's own aspect ratio (the 4x1 card is a wide pill) and centre it,
-            // rather than stretching X and Y independently, which squashes its contents.
-            float scale = Math.min(width / (float) Math.max(1, nativeWidth),
-                    height / (float) Math.max(1, nativeHeight));
-            if (!(scale > 0) || Float.isInfinite(scale)) scale = 1;
             tile.measure(MeasureSpec.makeMeasureSpec(nativeWidth, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(nativeHeight, MeasureSpec.EXACTLY));
             tile.setPivotX(0);
             tile.setPivotY(0);
-            tile.setScaleX(scale);
-            tile.setScaleY(scale);
-            tile.setTranslationX(Math.max(0f, (width - nativeWidth * scale) / 2f));
-            tile.setTranslationY(Math.max(0f, (height - nativeHeight * scale) / 2f));
+            tile.setScaleX(width / (float) Math.max(1, nativeWidth));
+            tile.setScaleY(height / (float) Math.max(1, nativeHeight));
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -541,8 +504,6 @@ final class NativePluginTile implements TileSource {
                     stockScaleY = nativeView.getScaleY();
                     stockPivotX = nativeView.getPivotX();
                     stockPivotY = nativeView.getPivotY();
-                    stockTranslationX = nativeView.getTranslationX();
-                    stockTranslationY = nativeView.getTranslationY();
                     tile = nativeView;
                     parent.removeView(nativeView);
                     addView(nativeView, new FrameLayout.LayoutParams(-1, -1));
@@ -576,8 +537,6 @@ final class NativePluginTile implements TileSource {
             stockScaleY = nativeView.getScaleY();
             stockPivotX = nativeView.getPivotX();
             stockPivotY = nativeView.getPivotY();
-            stockTranslationX = nativeView.getTranslationX();
-            stockTranslationY = nativeView.getTranslationY();
             addView(nativeView, new FrameLayout.LayoutParams(-1, -1));
             local.listen().invoke(owner, true);
             syncSize();
@@ -605,14 +564,12 @@ final class NativePluginTile implements TileSource {
             nativeView.setScaleY(stockScaleY);
             nativeView.setPivotX(stockPivotX);
             nativeView.setPivotY(stockPivotY);
-            nativeView.setTranslationX(stockTranslationX);
-            nativeView.setTranslationY(stockTranslationY);
             MOUNTED_HOLDERS.remove(owner);
             if (nativeView.getParent() == this) removeView(nativeView);
             try {
                 if (nativeView.getParent() == null && home != null && owner != null
                         && (long) api.holderId().invoke(owner) == itemId) {
-                    if (appliedSize != null && !appliedSize.equals(span)) applySize(span);
+                    if (!appliedSize.equals(span)) applySize(span);
                     home.addView(nativeView, Math.min(Math.max(0, index), home.getChildCount()), params);
                     if (editing && api.setEditing() != null) api.setEditing().invoke(owner, true);
                 }
@@ -622,7 +579,7 @@ final class NativePluginTile implements TileSource {
             home = null;
             params = null;
             owner = null;
-            appliedSize = null;
+            appliedSize = span;
         }
 
         @Override protected void onDetachedFromWindow() {
