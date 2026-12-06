@@ -3,6 +3,8 @@ package immo.controlcentre;
 import android.content.Context;
 import android.util.Log;
 import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.view.ViewOutlineProvider;
 import android.view.View;
 import android.view.ViewGroup;
@@ -229,6 +231,7 @@ final class NativePluginTile implements TileSource {
     void previewResize(View view, float width, int compactWidth, int expandedWidth, TileLayout.Span original) {
         if (!(view instanceof Host host) || host.tile == null || compactWidth == expandedWidth) return;
         int originalWidth = original.equals(TileLayout.Span.WIDE) ? compactWidth : expandedWidth;
+        host.previewFixedWidth = Math.max(compactWidth, expandedWidth);
         if (host.resizePreview == null && Math.abs(width - originalWidth) >= 1) {
             TileLayout.Span destination = original.equals(TileLayout.Span.WIDE)
                     ? TileLayout.Span.FULL_WIDE : TileLayout.Span.WIDE;
@@ -236,7 +239,6 @@ final class NativePluginTile implements TileSource {
             host.startPreview(originalWidth, destination, destinationWidth);
         }
         if (host.resizePreview != null) {
-            host.followHostWidth();
             // Re-measure the live native view against the current drag bounds. Android
             // coalesces these requests into the next frame; no bitmap or scale animation.
             host.requestLayout();
@@ -248,7 +250,6 @@ final class NativePluginTile implements TileSource {
         if (!(view instanceof Host host)) return;
         if (host.resizePreview == null) return;
         host.resizePreview = null;
-        host.endCardSizing();
         host.requestedSize = size;
         host.syncSize();
         host.keepOpaque(400);
@@ -292,10 +293,9 @@ final class NativePluginTile implements TileSource {
         private boolean editing;
         private ResizePreview resizePreview;
         private float previewScale = 1f, previewOffsetX, previewOffsetY;
-        // The stock capsule card keeps a fixed width inside the plug-in layout. While dragging it is
-        // widened/narrowed itself, so its own rounded background is the capsule (no clipped rectangle).
-        private View sizedCard;
-        private int cardOriginalWidth, cardLeft;
+        private int previewFixedWidth;
+        private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rimBounds = new RectF();
         private TileLayout.Span requestedSize;
         // Unknown until the first mount: the stock plug-in may still hold another size (for example a
         // 4x1 layout from before), so the requested size is always applied once when it is mounted.
@@ -310,32 +310,16 @@ final class NativePluginTile implements TileSource {
             // resizing; it uses the stock capsule radius instead of a forced half-height.
             setOutlineProvider(new ViewOutlineProvider() {
                 @Override public void getOutline(View view, Outline outline) {
-                    // Always a true capsule (radius = half the height) around the stock card, so
-                    // every width in between looks like the 2x1 and 4x1 end states.
-                    float left = 0, top = 0, right = view.getWidth(), bottom = view.getHeight();
-                    View card = sizedCard != null ? sizedCard : null;
-                    if (card != null && tile != null && card.getWidth() > 0 && card.getHeight() > 0) {
-                        float x = 0, y = 0;
-                        View current = card;
-                        while (current != tile && current.getParent() instanceof View parent) {
-                            x += current.getX();
-                            y += current.getY();
-                            current = parent;
-                        }
-                        if (current == tile) {
-                            float scale = tile.getScaleX() > 0 ? tile.getScaleX() : 1f;
-                            left = tile.getTranslationX() + x * scale;
-                            top = tile.getTranslationY() + y * scale;
-                            right = left + card.getWidth() * scale;
-                            bottom = top + card.getHeight() * scale;
-                        }
+                    // The capsule is the live Host bounds with a true semicircular end (radius =
+                    // half the height) at every width, whether it grows or shrinks.
+                    if (view.getWidth() > 0 && view.getHeight() > 0) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), view.getHeight() / 2f);
                     }
-                    float height = bottom - top;
-                    if (height <= 0 || right <= left) return;
-                    outline.setRoundRect(Math.round(left), Math.round(top), Math.round(right),
-                            Math.round(bottom), height / 2f);
                 }
             });
+            rim.setStyle(Paint.Style.STROKE);
+            rim.setStrokeWidth(getResources().getDisplayMetrics().density);
+            rim.setColor(0x33ffffff);
             setClipToOutline(false);
         }
 
@@ -356,7 +340,6 @@ final class NativePluginTile implements TileSource {
                 applySize(TileLayout.Span.FULL_WIDE);
                 actualCardRight = actualCardBottom = 0;
             }
-            beginCardSizing();
             resizePreview = new ResizePreview(originalWidth, destinationWidth);
             setClipToOutline(true);
             invalidateOutline();
@@ -398,52 +381,13 @@ final class NativePluginTile implements TileSource {
         }
 
 
-        private View stockCard() {
-            CardMetrics metrics = api.cardMetrics();
-            if (metrics == null || owner == null) return null;
-            try {
-                return metrics.card().invoke(owner, 0) instanceof View card ? card : null;
-            } catch (ReflectiveOperationException | RuntimeException unavailable) {
-                return null;
-            }
-        }
-
-        private void beginCardSizing() {
-            View card = stockCard();
-            if (card == null || card.getLayoutParams() == null || card.getWidth() <= 0) return;
-            int left = card.getLeft();
-            View current = card;
-            while (current.getParent() instanceof View parent && parent != tile) {
-                current = parent;
-                left += current.getLeft();
-            }
-            sizedCard = card;
-            cardOriginalWidth = card.getLayoutParams().width;
-            cardLeft = left;
-        }
-
-        /** Makes the stock capsule card follow the live Host width, like the stock resize does. */
-        private void followHostWidth() {
-            View card = sizedCard;
-            if (card == null || card.getLayoutParams() == null || getWidth() <= 0) return;
-            int available = Math.round((getWidth() - 2 * previewOffsetX) / previewScale);
-            int desired = Math.max(1, available - 2 * cardLeft);
-            ViewGroup.LayoutParams lp = card.getLayoutParams();
-            if (lp.width != desired) {
-                lp.width = desired;
-                card.setLayoutParams(lp);
-            }
-        }
-
-        private void endCardSizing() {
-            View card = sizedCard;
-            sizedCard = null;
-            if (card != null && card.getLayoutParams() != null
-                    && card.getLayoutParams().width != cardOriginalWidth) {
-                ViewGroup.LayoutParams lp = card.getLayoutParams();
-                lp.width = cardOriginalWidth;
-                card.setLayoutParams(lp);
-            }
+        @Override protected void dispatchDraw(android.graphics.Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (resizePreview == null) return;
+            // The stock rim is cut off with the clipped card; redraw it along the live capsule.
+            float inset = rim.getStrokeWidth() / 2f;
+            rimBounds.set(inset, inset, getWidth() - inset, getHeight() - inset);
+            canvas.drawRoundRect(rimBounds, rimBounds.height() / 2f, rimBounds.height() / 2f, rim);
         }
 
         @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -460,7 +404,10 @@ final class NativePluginTile implements TileSource {
                 // Keep the pre-drag scale: the card is laid out at the live Host size divided by
                 // that scale, so icons/text keep their size and only the free space grows.
                 float scale = previewScale;
-                int nativeW = Math.max(1, Math.round((width - 2 * previewOffsetX) / scale));
+                // The card keeps one fixed layout (the widest size) and only the capsule opening
+                // changes: icons and text stay where they are and are revealed or hidden.
+                int fixedWidth = Math.max(width, previewFixedWidth);
+                int nativeW = Math.max(1, Math.round((fixedWidth - 2 * previewOffsetX) / scale));
                 int nativeH = Math.max(1, Math.round((height - 2 * previewOffsetY) / scale));
                 if (tile.getMeasuredWidth() != nativeW || tile.getMeasuredHeight() != nativeH) {
                     tile.measure(MeasureSpec.makeMeasureSpec(nativeW, MeasureSpec.EXACTLY),
@@ -637,7 +584,6 @@ final class NativePluginTile implements TileSource {
             if (tile == null && owner == null) return;
             View nativeView = tile;
             resizePreview = null;
-            endCardSizing();
             setClipToOutline(false);
             if (local != null) {
                 try {
