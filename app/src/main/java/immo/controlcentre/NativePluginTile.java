@@ -316,33 +316,13 @@ final class NativePluginTile implements TileSource {
 
         private void startPreview(int originalWidth, TileLayout.Span destination, int destinationWidth) {
             if (getWidth() <= 0 || getHeight() <= 0) return;
-            if (!SNAPSHOT_CROSSFADE) {
-                resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
-                return;
-            }
-            RenderNode previous = new RenderNode("My Devices resize");
-            previous.setPosition(0, 0, getWidth(), getHeight());
-            Canvas canvas = previous.beginRecording();
-            try {
-                canvas.translate(tile.getX(), tile.getY());
-                canvas.scale(tile.getScaleX(), tile.getScaleY());
-                tile.draw(canvas);
-            } catch (RuntimeException unavailable) {
-                Log.d(ControlCentreModule.TAG, "Unable to record the outgoing My Devices layout", unavailable);
-                resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
-                return;
-            } finally {
-                previous.endRecording();
-            }
-            Bitmap snapshot = renderSnapshot(previous, getWidth(), getHeight());
-            if (snapshot == null) {
-                resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
-                return;
-            }
-            resizePreview = new ResizePreview(snapshot, originalWidth, destinationWidth);
-            resizeMix = 0;
-            requestedSize = destination;
+            // 비트맵/투명도 레이어 대신 실제 카드를 큰 레이아웃으로 두고, 보이는 폭만큼 알약으로 잘라 보여 준다.
+            // 비트맵은 유리 질감이 빠져 어둡게 보이고, 두 레이어가 겹치는 구간에서 카드가 사라졌다.
+            resizePreview = new ResizePreview(null, originalWidth, destinationWidth);
+            resizeMix = 1;
+            requestedSize = TileLayout.Span.FULL_WIDE;
             syncSize();
+            requestLayout();
         }
 
         private Bitmap renderSnapshot(RenderNode content, int width, int height) {
@@ -371,40 +351,16 @@ final class NativePluginTile implements TileSource {
 
         @Override protected void dispatchDraw(Canvas canvas) {
             ResizePreview preview = resizePreview;
-            if (preview == null || !canvas.isHardwareAccelerated()) {
+            if (preview == null) {
                 super.dispatchDraw(canvas);
                 return;
             }
-            // 화면에 보이는 폭은 손가락을 따라가는 프레임 폭이다(뷰 자체의 폭과 다를 수 있다).
-            float visible = frameWidth > 0 ? frameWidth : getWidth();
-            float height = getHeight();
+            float widest = Math.max(preview.startWidth(), preview.endWidth());
+            float visible = frameWidth > 0 ? Math.min(frameWidth, widest) : Math.min(getWidth(), widest);
             int clip = canvas.save();
-            // 보이는 폭 그대로의 알약으로 자른다: 오른쪽 끝이 각지지 않고, 폭이 연속으로 줄고 늘어난다.
-            clipPill(canvas, visible, height);
-            if (preview.previous() == null) {
-                fitPreview(canvas, preview.startWidth(), visible);
-                clipPill(canvas, preview.startWidth(), height);
-                super.dispatchDraw(canvas);
-                canvas.restoreToCount(clip);
-                return;
-            }
-            if (resizeMix < 1) {
-                Bitmap previous = preview.previous();
-                int saved = canvas.save();
-                fitPreview(canvas, previous.getWidth(), visible);
-                clipPill(canvas, previous.getWidth(), previous.getHeight());
-                snapshotPaint.setAlpha(Math.round((1 - resizeMix) * 255));
-                canvas.drawBitmap(previous, 0f, 0f, snapshotPaint);
-                canvas.restoreToCount(saved);
-            }
-            if (resizeMix > 0) {
-                int layer = canvas.saveLayerAlpha(0, 0, Math.max(getWidth(), visible), height,
-                        Math.round(resizeMix * 255));
-                fitPreview(canvas, preview.endWidth(), visible);
-                clipPill(canvas, preview.endWidth(), height);
-                super.dispatchDraw(canvas);
-                canvas.restoreToCount(layer);
-            }
+            // 보이는 폭 그대로의 알약으로 자르므로 오른쪽 끝이 항상 둥글고, 카드는 크기가 줄지 않는다.
+            clipPill(canvas, visible, getHeight());
+            super.dispatchDraw(canvas);
             canvas.restoreToCount(clip);
         }
 
@@ -425,7 +381,7 @@ final class NativePluginTile implements TileSource {
 
         private int previewViewportWidth(int width) {
             if (resizePreview == null) return width;
-            return resizePreview.previous() == null ? resizePreview.startWidth() : resizePreview.endWidth();
+            return Math.max(resizePreview.startWidth(), resizePreview.endWidth());
         }
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
