@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Path
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
@@ -11,6 +12,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.View
+import immo.controlcentre.ControlCentreModule
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Method
 import java.util.WeakHashMap
@@ -26,6 +28,12 @@ internal class ColorOsWidgetBackgrounds(
     private val service = delegator.type.getDeclaredField("service").apply { isAccessible = true }
     private val views = WeakHashMap<WidgetCardView, Int>()
     private val engines = mutableMapOf<ClassLoader, Engine?>()
+    private val activeTileMaterial by lazy {
+        val loader = (module as? ControlCentreModule)?.panelClassLoader() ?: hostContext.classLoader
+        runCatching { ActiveLogoMaterial(loader) }
+            .onFailure { Log.d(TAG, "Active tile material unavailable", it) }
+            .getOrNull()
+    }
     private val windowBlur by lazy {
         if (hostContext.packageName == WidgetSettings.SYSTEM_UI) {
             runCatching { SystemWidgetBlur(hostContext) }
@@ -77,6 +85,13 @@ internal class ColorOsWidgetBackgrounds(
         ).getDeclaredMethod(
             "updateUxColorMasterMode", integer, integer, boolean, integer, Bitmap::class.java, boolean, integer,
         )
+    }
+
+    fun createLogo(view: View, outline: Path): ActiveLogoMaterial.Surface? {
+        if (hostContext.packageName != WidgetSettings.SYSTEM_UI) return null
+        return runCatching { activeTileMaterial?.create(view, outline) }
+            .onFailure { Log.d(TAG, "Could not attach the active tile shader to a widget logo", it) }
+            .getOrNull()
     }
 
     fun create(view: View, mode: WidgetBackground, colorId: Int, isAod: Boolean): Drawable? {

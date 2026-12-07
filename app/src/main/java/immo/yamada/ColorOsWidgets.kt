@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import io.github.libxposed.api.XposedInterface.HookHandle
+import immo.controlcentre.PanelSettings
 import io.github.libxposed.api.XposedModule
 import java.lang.ref.WeakReference
 import java.lang.reflect.Modifier
@@ -69,11 +70,23 @@ internal class ColorOsWidgets(
     private var registryPreferences: SharedPreferences? = null
     private lateinit var module: XposedModule
     @Volatile private var closed = false
+    private lateinit var modulePreferences: SharedPreferences
+    private val moduleEnabled get() = PanelSettings.moduleEnabled(modulePreferences)
+    private val moduleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == PanelSettings.MODULE_ENABLED) main.post {
+            if (!closed) {
+                val visibility = if (moduleEnabled) View.VISIBLE else View.GONE
+                cards.keys.toList().forEach { it.getChildAt(0)?.visibility = visibility }
+                refreshOpenCatalog()
+            }
+        }
+    }
     private var catalogListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var refreshOpenCatalog: () -> Unit = {}
 
     fun install(module: XposedModule) {
         this.module = module
+        modulePreferences = module.getRemotePreferences(PanelSettings.PREFERENCES)
         val preferences by lazy { module.getRemotePreferences(WidgetSettings.PREFERENCES) }
         val context = Context::class.java
         val catalogData = type("pantanal.app.bean.CardConfigsData")
@@ -204,6 +217,7 @@ internal class ColorOsWidgets(
                 hooks += installCatalogSelection(module) { preferences }
             }
             observeRegistry(module, preferences)
+            modulePreferences.registerOnSharedPreferenceChangeListener(moduleListener)
         } catch (failure: Throwable) {
             hooks.forEach { it.unhook() }
             close()
@@ -233,17 +247,19 @@ internal class ColorOsWidgets(
         val prefs = cardSettings.getOrPut(name) { module.getRemotePreferences(name) }
         val view = WidgetCardView(slot.context, kind, prefs, backgrounds?.let { material ->
             { target, mode -> material.create(target, mode, colorId, isAod) }
-        })
+        }, logoBackground = if (isAod) null else backgrounds?.let { it::createLogo })
         backgrounds?.track(view, colorId)
         if (kind != WidgetKind.TEXT && host == WidgetSettings.SYSTEM_UI &&
             cardId > BASE_CARD_ID && details.getString("url") == instance.url) {
             view.setOnClickListener {
+                if (!moduleEnabled) return@setOnClickListener
                 val model = synchronized(clickModels) { clickModels[slot.context]?.get() }
                 if (model != null) runCatching {
                     launchThroughKeyguard(model, slot, cardId, instance, WidgetSettings.read(prefs, kind))
                 }.onFailure { module.log(Log.WARN, TAG, "Could not open app from ${kind.key}", it) }
             }
         }
+        view.visibility = if (moduleEnabled) View.VISIBLE else View.GONE
         slot.addView(view, FrameLayout.LayoutParams(-1, -1))
         cards[slot] = details
     }
@@ -279,6 +295,7 @@ internal class ColorOsWidgets(
             closed = true
             pendingCards.values.toList().also { pendingCards.clear() }
         }
+        if (::modulePreferences.isInitialized) modulePreferences.unregisterOnSharedPreferenceChangeListener(moduleListener)
         catalogListener?.let { registryPreferences?.unregisterOnSharedPreferenceChangeListener(it) }
         main.removeCallbacksAndMessages(null)
         unfinished.forEach { callback -> runCatching { invoke2.invoke(callback, 202, null) } }
@@ -357,7 +374,9 @@ internal class ColorOsWidgets(
         module.deoptimize(center.getMethod("getGroupList"))
         val filterHook = module.hook(children).intercept { chain ->
             val entries = chain.getArg(0) as? List<*> ?: return@intercept chain.proceed()
-            val enabled = WidgetSettings.instances(preferences()).filter { it.active }.map { it.type }.toSet()
+            val enabled = if (moduleEnabled) {
+                WidgetSettings.instances(preferences()).filter { it.active }.map { it.type }.toSet()
+            } else emptySet()
             val filtered = entries.filter { info ->
                 if (!config.isInstance(info)) return@filter true
                 val instance = WidgetInstance.fromType(getType.invoke(info) as Int) ?: return@filter true

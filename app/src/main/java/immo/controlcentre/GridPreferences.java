@@ -72,6 +72,32 @@ final class GridPreferences {
         preferences.edit().putInt("catalog_my_devices", size == null ? 0 : size.columns()).apply();
     }
 
+    /** Tiles of each extra rail panel (each panel its own list; a tile may be in several panels). */
+    List<List<String>> railPanels() {
+        List<List<String>> result = new ArrayList<>();
+        try {
+            JSONArray panels = new JSONArray(preferences.getString("rail_panels", "[]"));
+            for (int i = 0; i < panels.length() && result.size() < PageRail.MAX_EXTRA_PANELS; i++) {
+                JSONArray specs = panels.optJSONArray(i);
+                List<String> ids = new ArrayList<>();
+                for (int j = 0; specs != null && j < specs.length(); j++) {
+                    String id = specs.optString(j);
+                    if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
+                }
+                result.add(ids);
+            }
+        } catch (JSONException ignored) {
+            // A damaged list starts the rail without extra panels.
+        }
+        return result;
+    }
+
+    void saveRailPanels(List<List<String>> panels) {
+        JSONArray saved = new JSONArray();
+        for (List<String> ids : panels) saved.put(new JSONArray(ids));
+        preferences.edit().putString("rail_panels", saved.toString()).apply();
+    }
+
     TileLayout.Span pluginSize(String id, TileLayout.Span fallback) {
         int columns = preferences.getInt("plugin_width_" + id, 0);
         return switch (columns) {

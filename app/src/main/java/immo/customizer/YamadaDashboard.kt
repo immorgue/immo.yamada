@@ -1,16 +1,13 @@
 package immo.customizer
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,18 +23,23 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import immo.yamada.R
+import kotlinx.coroutines.launch
 import io.github.suqi8.coui.kmp.basic.FloatingNavigationBar
 import io.github.suqi8.coui.kmp.basic.FloatingNavigationBarDefaults
 import io.github.suqi8.coui.kmp.basic.FloatingNavigationBarItem
@@ -67,35 +70,65 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 internal enum class DashboardTab(val label: Int, val icon: Int) {
     HOME(R.string.customizer_home, R.drawable.ic_tab_home),
     MODULES(R.string.customizer_modules, R.drawable.ic_tab_modules),
+    ABOUT(R.string.customizer_about, R.drawable.ic_tab_about),
 }
 
 private val dockMargin = 10.dp
 
+internal class DashboardPagerTouch {
+    var activePresses by mutableIntStateOf(0)
+        private set
+
+    fun holdPager(): Modifier = Modifier.pointerInput(this) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            activePresses++
+            try {
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                } while (event.changes.any { it.pressed })
+            } finally {
+                activePresses--
+            }
+        }
+    }
+}
+
 @Composable
-internal fun YamadaDashboard(colors: SettingsColors, active: Boolean, screen: @Composable (DashboardTab, Dp) -> Unit) {
-    var selected by rememberSaveable { mutableStateOf(DashboardTab.HOME) }
+internal fun YamadaDashboard(
+    colors: SettingsColors,
+    active: Boolean,
+    searching: Boolean,
+    dockAlpha: () -> Float,
+    screen: @Composable (DashboardTab, Dp, DashboardPagerTouch) -> Unit,
+) {
+    val tabs = DashboardTab.entries
+    val pager = rememberPagerState(pageCount = { tabs.size })
+    val coroutineScope = rememberCoroutineScope()
+    val toolbarTouch = remember { DashboardPagerTouch() }
     var dockSpace by remember { mutableStateOf(66.dp) }
     val tabState = rememberSaveableStateHolder()
     val backdrop = rememberLayerBackdrop()
     val material = rememberSettingsBackdrop(backdrop)
     val density = LocalDensity.current
 
-    BackHandler(enabled = active && selected != DashboardTab.HOME) { selected = DashboardTab.HOME }
+    BackHandler(enabled = active && !searching && pager.currentPage != 0) {
+        coroutineScope.launch { pager.animateScrollToPage(0) }
+    }
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
-        AnimatedContent(
-            targetState = selected,
-            modifier = Modifier.fillMaxSize().layerBackdrop(backdrop),
-            transitionSpec = {
-                val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                (fadeIn(tween(100), initialAlpha = .9f) + slideInHorizontally(tween(150)) { direction * it / 18 }) togetherWith
-                    (fadeOut(tween(90)) + slideOutHorizontally(tween(150)) { -direction * it / 24 })
-            },
-            label = "dashboard tabs",
-        ) { tab ->
-            tabState.SaveableStateProvider(tab.name) { screen(tab, dockSpace) }
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.fillMaxSize().clipToBounds().layerBackdrop(backdrop),
+            userScrollEnabled = active && !searching && toolbarTouch.activePresses == 0,
+            beyondViewportPageCount = 1,
+            key = { tabs[it].name },
+        ) { index ->
+            val tab = tabs[index]
+            tabState.SaveableStateProvider(tab.name) { screen(tab, if (searching) 0.dp else dockSpace, toolbarTouch) }
         }
-        Box(
+        if (!searching) Box(
             Modifier.align(Alignment.BottomCenter)
+                .graphicsLayer { alpha = dockAlpha() }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                 .padding(bottom = dockMargin)
                 .onSizeChanged { dockSpace = with(density) { it.height.toDp() } + dockMargin },
@@ -108,10 +141,10 @@ internal fun YamadaDashboard(colors: SettingsColors, active: Boolean, screen: @C
                 ) {
                     DashboardTab.entries.forEach { tab ->
                         FloatingNavigationBarItem(
-                            selected = selected == tab,
+                            selected = pager.targetPage == tab.ordinal,
                             icon = ImageVector.vectorResource(tab.icon),
                             label = stringResource(tab.label),
-                            onClick = { selected = tab },
+                            onClick = { coroutineScope.launch { pager.animateScrollToPage(tab.ordinal) } },
                             colors = FloatingNavigationBarDefaults.itemColors(
                                 selectedColor = colors.accent,
                             ),
@@ -127,7 +160,7 @@ internal fun YamadaDashboard(colors: SettingsColors, active: Boolean, screen: @C
 internal fun YamadaHero(version: String) {
     val picture = rememberLayerBackdrop()
     val material = rememberSettingsBackdrop(picture)
-    val materialColors = remember { SettingsColors(true).scheme }
+    val materialColors = rememberSettingsColors(dark = true).scheme
     val interaction = remember { MutableInteractionSource() }
     val title = stringResource(R.string.customizer_name)
     Box(Modifier.fillMaxWidth().heightIn(min = 164.dp).clip(SquircleShape(28.dp))) {

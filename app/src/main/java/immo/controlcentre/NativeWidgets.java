@@ -238,6 +238,7 @@ final class NativeWidgets {
             if (intentBar != null) installIntentBarHooks(module, hooks);
             if (mediaAnimationFrame != null) {
                 hooks.add(module.hook(mediaAnimationFrame).intercept(chain -> {
+                    logExpandedPlayer(chain.getThisObject(), (float) chain.getArg(0));
                     Object source = mediaAnimationSource.get(chain.getThisObject());
                     if (layoutOf(source) == null && !largeAppearances.containsKey(source)) return chain.proceed();
                     drawingYamadaAnimation.set(true);
@@ -249,6 +250,67 @@ final class NativeWidgets {
                 }));
                 hooks.add(module.hook(mediaDebugEnabled).intercept(chain ->
                         Boolean.TRUE.equals(drawingYamadaAnimation.get()) ? false : chain.proceed()));
+            }
+        }
+
+        private boolean expandedPlayerLogged;
+
+        /**
+         * Once, when the stock media player first expands to full screen: logs the views the stock animator
+         * holds, so the rail media panel can host the stock expanded player.
+         */
+        private boolean expandSeen;
+
+        private void logExpandedPlayer(Object animator, float fraction) {
+            if (!expandSeen) {
+                expandSeen = true;
+                diag("expand hook fired, fraction=" + fraction + " animator=" + animator.getClass().getName());
+            }
+            if (expandedPlayerLogged || fraction < .99f) return;
+            expandedPlayerLogged = true;
+            try {
+                for (Class<?> type = animator.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+                    for (Field field : type.getDeclaredFields()) {
+                        if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+                        field.setAccessible(true);
+                        Object value = field.get(animator);
+                        String shown = value == null ? "null" : value.getClass().getName();
+                        if (value instanceof View view) {
+                            shown += " " + view.getWidth() + "x" + view.getHeight() + " " + idName(view)
+                                    + " parent=" + (view.getParent() == null ? null : view.getParent().getClass().getName());
+                            diag(field.getName() + " = " + shown);
+                            if (view instanceof ViewGroup group) logTree(group, 1);
+                        } else {
+                            diag(field.getName() + " = " + shown);
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                diag("unable to log: " + error);
+            }
+        }
+
+        private static void logTree(ViewGroup group, int depth) {
+            if (depth > 3) return;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                diag("  ".repeat(depth) + child.getClass().getName()
+                        + " " + idName(child) + " " + child.getWidth() + "x" + child.getHeight());
+                if (child instanceof ViewGroup inner) logTree(inner, depth + 1);
+            }
+        }
+
+        /** Goes to the LSPosed module log (ColorOS drops the module's own logcat lines). */
+        private static void diag(String message) {
+            ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                    "Expanded media: " + message, null);
+        }
+
+        private static String idName(View view) {
+            try {
+                return view.getId() == View.NO_ID ? "" : view.getResources().getResourceEntryName(view.getId());
+            } catch (RuntimeException missing) {
+                return "#" + Integer.toHexString(view.getId());
             }
         }
 
@@ -994,6 +1056,76 @@ final class NativeWidgets {
             }
             invalidate();
             return handled;
+        }
+    }
+
+    /**
+     * A stock large (4x2) media player of its own, for the page rail's media panel. It keeps the stock glass
+     * material and updates itself like the player inside the media tile.
+     */
+    static final class StandalonePlayer {
+        private final Api api;
+        private final Object element, size;
+        final View view;
+
+        /** Rows of the stock player: 4 when the stock plugin made a 4x4 player, else 2. */
+        final int rows;
+
+        private StandalonePlayer(Api api, Object element, Object size, View view, int rows) {
+            this.api = api;
+            this.element = element;
+            this.size = size;
+            this.view = view;
+            this.rows = rows;
+        }
+
+        /** Asks the stock plugin for a 4x4 (expanded) player first, then for the 4x2 large player. */
+        static StandalonePlayer create(Api api, Object stub, Context context) {
+            StandalonePlayer tall = create(api, stub, context, 4);
+            return tall != null ? tall : create(api, stub, context, 2);
+        }
+
+        private static StandalonePlayer create(Api api, Object stub, Context context, int rows) {
+            api.inflatingLargePlayer.set(true);
+            try {
+                Object media = api.bindMedia.invoke(stub, "media", context);
+                Object size = api.mediaSize.newInstance(4, rows);
+                View view = (View) api.createMedia.invoke(media, size, true, true);
+                if (view == null || view.getParent() != null) return null;
+                if (MediaSeekbarAppearance.find(view, "oplus_media_panel_container_progress") instanceof ProgressBar seekbar) {
+                    var appearance = new MediaSeekbarAppearance(view, seekbar);
+                    api.largeAppearances.put(view, appearance);
+                    if (api.intentBar != null) {
+                        try {
+                            appearance.useIntentBar(api.intentBar);
+                        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                            Log.w(ControlCentreModule.TAG, "Rail media panel: native seekbar unavailable", unavailable);
+                        }
+                    }
+                    appearance.layoutControls(api.largeControls);
+                    if (api.setAnimationSeekbar != null) api.setAnimationSeekbar.invoke(view, appearance.animationBar());
+                }
+                Log.i(ControlCentreModule.TAG, "Rail media panel: stock 4x" + rows + " player");
+                return new StandalonePlayer(api, media, size, view, rows);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                Log.w(ControlCentreModule.TAG, "Unable to create a 4x" + rows + " rail media player", error);
+                return null;
+            } finally {
+                api.inflatingLargePlayer.remove();
+            }
+        }
+
+        void release() {
+            try {
+                var appearance = api.largeAppearances.remove(view);
+                if (appearance != null) {
+                    appearance.releaseIntentBar();
+                    if (api.setAnimationSeekbar != null) api.setAnimationSeekbar.invoke(view, appearance.animationBar());
+                }
+                api.recycleMedia.invoke(element, size, view);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                Log.w(ControlCentreModule.TAG, "Unable to release the rail media panel", error);
+            }
         }
     }
 

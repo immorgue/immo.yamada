@@ -15,11 +15,24 @@ import java.util.List;
 
 public final class PanelSettings {
     public static final String PREFERENCES = "panel_settings";
+    public static final String MODULE_ENABLED = "module_enabled";
     static final String ENABLED = "enabled";
     static final String CASCADE = "opening_cascade";
     private static final int DEFAULT_CASCADE = 100;
     static final String APPEARANCE = "tile_appearance";
     static final String WIDE_FOLDERS = "wide_folders";
+    static final String WHITE_WIDE_TILES = "white_wide_tiles";
+    /** Vertical panel rail at the right edge that switches between the grid panels; absent means off. */
+    static final String PAGE_RAIL = "page_rail";
+    /**
+     * Mark of each panel on the page rail, like favourites: a comma list of {@link #RAIL_ICONS} names for the
+     * main panel and extra panels 1..4 (the media mark is fixed). Missing or unknown entries use the default.
+     */
+    static final String PAGE_RAIL_ICONS = "page_rail_icons";
+    /** Rail marks, in the order the settings screen offers them. */
+    public static final List<String> RAIL_ICONS = List.of("heart", "music", "signal", "star", "home", "dot");
+    /** Panels whose rail mark can be chosen: the main panel and the four extra panels. */
+    public static final int RAIL_ICON_PAGES = 5;
     private static final String RADIUS_FORMAT = "radius,";
     // 900 is divisible by both the old 90-degree scale and the 100-percent scale.
     private static final int MAX_RADIUS = 900;
@@ -74,6 +87,29 @@ public final class PanelSettings {
         }
     }
 
+    /** Default rail mark: a heart for the main panel, an antenna for the first extra panel, then dots. */
+    public static String defaultRailIcon(int page) { return page == 0 ? "heart" : page == 1 ? "signal" : "dot"; }
+
+    /** Rail marks for pages 1..{@link #RAIL_ICON_PAGES} from the stored comma list. */
+    public static List<String> parseRailIcons(String stored) {
+        String[] fields = stored == null ? new String[0] : stored.split(",", -1);
+        List<String> icons = new java.util.ArrayList<>(RAIL_ICON_PAGES);
+        for (int i = 0; i < RAIL_ICON_PAGES; i++) {
+            String field = i < fields.length ? fields[i].trim() : "";
+            icons.add(RAIL_ICONS.contains(field) ? field : defaultRailIcon(i));
+        }
+        return List.copyOf(icons);
+    }
+
+    /** Stored form of {@link #parseRailIcons}. */
+    public static String formatRailIcons(List<String> icons) {
+        return String.join(",", parseRailIcons(String.join(",", icons)));
+    }
+
+    static List<String> readRailIcons(SharedPreferences preferences) {
+        return parseRailIcons(preferences.getString(PAGE_RAIL_ICONS, ""));
+    }
+
     private static int boundedRadius(int radius) { return radius < 0 ? -1 : Math.min(MAX_RADIUS, radius); }
 
     private static int legacyRadius(int value) { return value < 0 ? -1 : Math.min(90, value) * 10; }
@@ -98,6 +134,20 @@ public final class PanelSettings {
     private static SharedPreferences local(Context context) {
         return context.createDeviceProtectedStorageContext()
                 .getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+    }
+
+    public static boolean moduleConfigured(Context context) {
+        return moduleEnabled(local(context));
+    }
+
+    public static boolean moduleEnabled(SharedPreferences preferences) {
+        return preferences.getBoolean(MODULE_ENABLED, true);
+    }
+
+    public static boolean setModuleConfigured(Context context, boolean enabled) {
+        if (!local(context).edit().putBoolean(MODULE_ENABLED, enabled).commit()) return false;
+        publishLater(context, true);
+        return true;
     }
 
     public static boolean configured(Context context) {
@@ -131,6 +181,36 @@ public final class PanelSettings {
 
     public static boolean setWideFolders(Context context, boolean enabled) {
         if (!local(context).edit().putBoolean(WIDE_FOLDERS, enabled).commit()) return false;
+        publishLater(context, false);
+        return true;
+    }
+
+    public static boolean configuredWhiteWideTiles(Context context) {
+        return local(context).getBoolean(WHITE_WIDE_TILES, false);
+    }
+
+    public static boolean setWhiteWideTiles(Context context, boolean enabled) {
+        if (!local(context).edit().putBoolean(WHITE_WIDE_TILES, enabled).commit()) return false;
+        publishLater(context, false);
+        return true;
+    }
+
+    public static boolean configuredPageRail(Context context) {
+        return local(context).getBoolean(PAGE_RAIL, false);
+    }
+
+    public static boolean setPageRail(Context context, boolean enabled) {
+        if (!local(context).edit().putBoolean(PAGE_RAIL, enabled).commit()) return false;
+        publishLater(context, false);
+        return true;
+    }
+
+    public static List<String> configuredRailIcons(Context context) {
+        return readRailIcons(local(context));
+    }
+
+    public static boolean setRailIcons(Context context, List<String> icons) {
+        if (!local(context).edit().putString(PAGE_RAIL_ICONS, formatRailIcons(icons)).commit()) return false;
         publishLater(context, false);
         return true;
     }
@@ -203,15 +283,26 @@ public final class PanelSettings {
         try {
             SharedPreferences preferences = connected.getRemotePreferences(PREFERENCES);
             boolean enabled = configured(context);
+            boolean moduleEnabled = moduleConfigured(context);
             int cascade = configuredCascade(context);
             boolean wideFolders = configuredWideFolders(context);
+            boolean whiteWideTiles = configuredWhiteWideTiles(context);
+            boolean pageRail = configuredPageRail(context);
+            String railIcons = formatRailIcons(configuredRailIcons(context));
             String appearance = local(context).getString(APPEARANCE, "");
             if (!preferences.contains(ENABLED) || preferences.getBoolean(ENABLED, false) != enabled
+                    || moduleEnabled(preferences) != moduleEnabled
                     || preferences.getInt(CASCADE, DEFAULT_CASCADE) != cascade
                     || !appearance.equals(preferences.getString(APPEARANCE, ""))
-                    || preferences.getBoolean(WIDE_FOLDERS, false) != wideFolders) {
-                if (!preferences.edit().putBoolean(ENABLED, enabled).putInt(CASCADE, cascade)
-                        .putString(APPEARANCE, appearance).putBoolean(WIDE_FOLDERS, wideFolders).commit()) {
+                    || preferences.getBoolean(WIDE_FOLDERS, false) != wideFolders
+                    || preferences.getBoolean(WHITE_WIDE_TILES, false) != whiteWideTiles
+                    || preferences.getBoolean(PAGE_RAIL, false) != pageRail
+                    || !railIcons.equals(preferences.getString(PAGE_RAIL_ICONS, ""))) {
+                if (!preferences.edit().putBoolean(ENABLED, enabled)
+                        .putBoolean(MODULE_ENABLED, moduleEnabled).putInt(CASCADE, cascade)
+                        .putString(APPEARANCE, appearance).putBoolean(WIDE_FOLDERS, wideFolders)
+                        .putBoolean(WHITE_WIDE_TILES, whiteWideTiles).putBoolean(PAGE_RAIL, pageRail)
+                        .putString(PAGE_RAIL_ICONS, railIcons).commit()) {
                     Log.w(ControlCentreModule.TAG, "Unable to publish grid settings to LSPosed");
                 }
             }

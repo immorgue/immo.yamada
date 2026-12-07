@@ -3,6 +3,7 @@ package immo.yamada
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -21,6 +22,18 @@ internal enum class WidgetBackground(val key: String, val label: Int) {
 internal enum class CalendarFont(val key: String, val label: Int) {
     SERIF("serif", R.string.font_serif),
     SANS("sans-serif", R.string.font_sans),
+}
+
+internal data class ShortcutTint(val hue: Int, val saturation: Int, val brightness: Int) {
+    constructor(value: Int) : this(
+        (value ushr 16).coerceIn(0, 360),
+        ((value ushr 8) and 255).coerceIn(0, 100),
+        (value and 255).coerceIn(0, 100),
+    )
+
+    fun packed(): Int = (hue shl 16) or (saturation shl 8) or brightness
+
+    fun color(): Int = Color.HSVToColor(floatArrayOf((hue % 360).toFloat(), saturation / 100f, brightness / 100f))
 }
 
 internal object WidgetSettings {
@@ -51,7 +64,11 @@ internal object WidgetSettings {
         val calendarFont: CalendarFont = CalendarFont.SERIF,
         val app: String = "",
         val iconScale: Int = ICON_SCALE_DEFAULT,
-        val monochromeIcon: Boolean = false,
+        val shortcutTinted: Boolean = false,
+        val shortcutLogoOnly: Boolean = true,
+        val shortcutTint: Int = 100,
+        val shortcutBackgroundOpacity: Int = 100,
+        val shortcutActiveMaterial: Boolean = false,
     )
 
     @Volatile private var service: XposedService? = null
@@ -94,10 +111,11 @@ internal object WidgetSettings {
 
     fun read(prefs: SharedPreferences, kind: WidgetKind): State {
         val key = kind.key
-        val defaultBackground = if (kind == WidgetKind.TEXT) {
-            WidgetBackground.STOCK
-        } else {
-            WidgetBackground.NONE
+        val defaultBackground = when {
+            kind == WidgetKind.TEXT -> WidgetBackground.STOCK
+            kind == WidgetKind.APP_SHORTCUT && prefs.getInt("shortcut_background_opacity", 0) > 0 ->
+                WidgetBackground.STOCK
+            else -> WidgetBackground.NONE
         }
         val persistedBackground = prefs.getString("${key}_background_mode", null)?.let { mode ->
             WidgetBackground.entries.firstOrNull { it.key == mode }
@@ -106,8 +124,7 @@ internal object WidgetSettings {
         } else {
             defaultBackground
         }
-        val background = if (kind == WidgetKind.APP_SHORTCUT) WidgetBackground.NONE else persistedBackground
-        val state = State(background, prefs.getInt("${key}_opacity", DEFAULT_OPACITY).coerceIn(0, 100))
+        val state = State(persistedBackground, prefs.getInt("${key}_opacity", DEFAULT_OPACITY).coerceIn(0, 100))
         return when (kind) {
             WidgetKind.PHOTO -> state.copy(
                 photoPng = prefs.getString("photo_png", "").orEmpty(),
@@ -133,7 +150,11 @@ internal object WidgetSettings {
             WidgetKind.APP_SHORTCUT -> state.copy(
                 app = prefs.getString("shortcut_app", "").orEmpty(),
                 iconScale = prefs.getInt("shortcut_scale", ICON_SCALE_DEFAULT).coerceIn(ICON_SCALE_MIN, ICON_SCALE_MAX),
-                monochromeIcon = prefs.getBoolean("shortcut_mono", false),
+                shortcutTinted = prefs.getBoolean("shortcut_mono", false),
+                shortcutLogoOnly = prefs.getBoolean("shortcut_logo_only", state.shortcutLogoOnly),
+                shortcutTint = prefs.getInt("shortcut_tint", state.shortcutTint),
+                shortcutBackgroundOpacity = prefs.getInt("shortcut_background_opacity", state.shortcutBackgroundOpacity).coerceIn(0, 100),
+                shortcutActiveMaterial = prefs.getBoolean("shortcut_background_blur", false),
             )
         }
     }
@@ -217,8 +238,9 @@ internal object WidgetSettings {
         val previous = read(prefs, kind)
         if (previous == state && layers == null && photoSource == null) return true
         val editor = prefs.edit()
-        if (kind != WidgetKind.APP_SHORTCUT && previous.background != state.background) {
-            editor.putString("${kind.key}_background_mode", state.background.key)
+        val backgroundKey = "${kind.key}_background_mode"
+        if (previous.background != state.background || kind == WidgetKind.APP_SHORTCUT && !prefs.contains(backgroundKey)) {
+            editor.putString(backgroundKey, state.background.key)
         }
         if (previous.opacity != state.opacity) editor.putInt("${kind.key}_opacity", state.opacity)
         when (kind) {
@@ -251,7 +273,17 @@ internal object WidgetSettings {
             WidgetKind.APP_SHORTCUT -> {
                 if (previous.app != state.app) editor.putString("shortcut_app", state.app)
                 if (previous.iconScale != state.iconScale) editor.putInt("shortcut_scale", state.iconScale)
-                if (previous.monochromeIcon != state.monochromeIcon) editor.putBoolean("shortcut_mono", state.monochromeIcon)
+                if (previous.shortcutTinted != state.shortcutTinted) editor.putBoolean("shortcut_mono", state.shortcutTinted)
+                if (previous.shortcutLogoOnly != state.shortcutLogoOnly) {
+                    editor.putBoolean("shortcut_logo_only", state.shortcutLogoOnly)
+                }
+                if (previous.shortcutTint != state.shortcutTint) editor.putInt("shortcut_tint", state.shortcutTint)
+                if (previous.shortcutBackgroundOpacity != state.shortcutBackgroundOpacity) {
+                    editor.putInt("shortcut_background_opacity", state.shortcutBackgroundOpacity)
+                }
+                if (previous.shortcutActiveMaterial != state.shortcutActiveMaterial) {
+                    editor.putBoolean("shortcut_background_blur", state.shortcutActiveMaterial)
+                }
             }
         }
         return editor.commit()

@@ -1,5 +1,7 @@
 package immo.customizer
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -36,15 +38,19 @@ internal object BugReport {
             { grep -E ' (ControlCentreGrid|Lockery)[[:space:]]*:| LSPosedFramework[[:space:]]*:.*\[immo\.yamada,(ControlCentreGrid|Lockery),' || [ "${'$'}?" -eq 1 ]; }
     """.trimIndent()
 
-    private val systemUiCrashCommand = """
+    private fun crashCommand(process: String) = """
         set -o pipefail
         /system/bin/logcat -b crash -d -v threadtime -s AndroidRuntime:E '*:S' |
-            awk '
-                /FATAL EXCEPTION:/ { active=0; header=$0; next }
-                /Process: com\.android\.systemui,[[:space:]]+PID:/ {
-                    pid=$3; active=1; if (header != "") print header
+            awk -v process='$process' '
+                /FATAL EXCEPTION:/ { active[$3]=0; header[$3]=$0; next }
+                /Process: / {
+                    name=$0
+                    sub(/^.*Process: /, "", name)
+                    sub(/,[[:space:]]+PID:.*$/, "", name)
+                    active[$3]=(name == process || index(name, process ":") == 1)
+                    if (active[$3] && $3 in header) print header[$3]
                 }
-                active && $3 == pid { print }
+                active[$3] { print }
             '
     """.trimIndent()
     private val systemUiDropBoxCommand = """
@@ -77,7 +83,9 @@ internal object BugReport {
         includeLogs: Boolean,
     ): Archive {
         val logs = if (includeLogs) readDiagnosticLog(context, logCommand) else null
-        val crashes = if (includeLogs) readDiagnosticLog(context, systemUiCrashCommand) else null
+        val crashes = if (includeLogs) readDiagnosticLog(context, crashCommand("com.android.systemui")) else null
+        val appCrashes = if (includeLogs) readDiagnosticLog(context, crashCommand(context.packageName)) else null
+        val appExits = if (includeLogs) appExitHistory(context) else null
         val persistedCrashes = if (includeLogs) readDiagnosticLog(context, systemUiDropBoxCommand) else null
         val tileLogs = if (includeLogs) readDiagnosticLog(context, systemUiTilesCommand) else null
         val packageManager = context.packageManager
@@ -106,18 +114,39 @@ internal object BugReport {
                 }}")
                 if (includeLogs) {
                     appendLine("SystemUI crash buffer: " + if (crashes == null) "unavailable" else "systemui-crashes.txt")
+                    appendLine("Yamada crash buffer: " + if (appCrashes == null) "unavailable" else "yamada-crashes.txt")
+                    appendLine("Yamada exit history: " + if (appExits == null) "unavailable" else "yamada-exits.txt")
                     appendLine("SystemUI DropBox: " + if (persistedCrashes == null) "unavailable" else "systemui-dropbox.txt")
                     appendLine("My Devices system logs: " + if (tileLogs == null) "unavailable" else "systemui-my-devices.txt")
                 }
             })
             if (logs != null) archive.text("module-logs.txt", logs.ifBlank { "No matching module logs.\n" })
             if (crashes != null) archive.text("systemui-crashes.txt", crashes.ifBlank { "No SystemUI crashes in logcat.\n" })
+            if (appCrashes != null) archive.text("yamada-crashes.txt", appCrashes.ifBlank { "No Yamada crashes in logcat.\n" })
+            if (appExits != null) archive.text("yamada-exits.txt", appExits.ifBlank { "No retained Yamada crashes or ANRs.\n" })
             if (persistedCrashes != null) archive.text("systemui-dropbox.txt",
                 persistedCrashes.ifBlank { "No retained SystemUI crashes in Android DropBox.\n" })
             if (tileLogs != null) archive.text("systemui-my-devices.txt",
                 tileLogs.ifBlank { "No matching My Devices system logs.\n" })
-            includeLogs && (logs == null || crashes == null || persistedCrashes == null || tileLogs == null)
+            includeLogs && (logs == null || crashes == null || appCrashes == null || appExits == null ||
+                persistedCrashes == null || tileLogs == null)
         }
+    }
+
+    private fun appExitHistory(context: Context): String? = try {
+        val manager = context.getSystemService(ActivityManager::class.java)
+        manager?.getHistoricalProcessExitReasons(context.packageName, 0, 32)
+            ?.mapNotNull { exit ->
+                val reason = when (exit.reason) {
+                    ApplicationExitInfo.REASON_CRASH -> "Java crash"
+                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+                    ApplicationExitInfo.REASON_ANR -> "ANR"
+                    else -> return@mapNotNull null
+                }
+                "${Instant.ofEpochMilli(exit.timestamp)} ${exit.processName} (PID ${exit.pid}): $reason\n"
+            }?.joinToString("")
+    } catch (_: RuntimeException) {
+        null
     }
 
     suspend fun createSystemApks(context: Context): Archive = createArchive(context, "system-apks") { archive ->
