@@ -132,7 +132,7 @@ internal fun CollageEditor(
                 valueRange = -180f..180f,
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = rotationLabel },
             )
-            PhotoBackgroundToggle(layer.removeBackground, enabled = !busy) { remove ->
+            WidgetOptionToggle(stringResource(R.string.remove_photo_background), layer.removeBackground, enabled = !busy) { remove ->
                 onLayersChange { latest ->
                     latest.toMutableList().apply { this[selected] = this[selected].copy(removeBackground = remove) }
                 }
@@ -171,8 +171,7 @@ internal fun PhotoColorSelector(grayscale: Boolean, busy: Boolean, onChange: (Bo
 }
 
 @Composable
-internal fun PhotoBackgroundToggle(checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    val label = stringResource(R.string.remove_photo_background)
+internal fun WidgetOptionToggle(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -4,10 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Outline
+import android.graphics.Path
+import android.graphics.Region
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -35,10 +38,12 @@ internal class WidgetCardView(
     private val systemBackground: ((View, WidgetBackground) -> Drawable?)? = null,
     width: Int = ViewGroup.LayoutParams.MATCH_PARENT,
     height: Int = ViewGroup.LayoutParams.MATCH_PARENT,
+    private val logoBackground: ((View, Path) -> ActiveLogoMaterial.Surface?)? = null,
 ) : FrameLayout(context) {
     private val label = kind.systemLabel(resources.configuration.locales[0].language)
     private val image = when (kind) {
-        WidgetKind.PHOTO, WidgetKind.COLLAGE, WidgetKind.APP_SHORTCUT -> ImageView(context)
+        WidgetKind.APP_SHORTCUT -> ShortcutImage(context)
+        WidgetKind.PHOTO, WidgetKind.COLLAGE -> ImageView(context)
         else -> null
     }
     private val text = if (kind in setOf(WidgetKind.PHOTO, WidgetKind.TEXT, WidgetKind.COLLAGE)) TextView(context) else null
@@ -48,6 +53,10 @@ internal class WidgetCardView(
     private var photoJob: Job? = null
     private val photoScope by lazy { CoroutineScope(Dispatchers.Main.immediate) }
     private var renderedApp: String? = null
+    private var renderedLogoOnly = false
+    private var renderedTinted = false
+    private var hasSeparateLogo = false
+    private var backgroundAlpha = 1f
     private val monochrome by lazy { ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) }
     private var backgroundMode = WidgetBackground.NONE
     private var backgroundAttempts = 0
@@ -102,7 +111,10 @@ internal class WidgetCardView(
         image?.alpha = contentAlpha
         text?.alpha = contentAlpha
         calendar?.alpha = contentAlpha
-        val mode = state.background
+        val isShortcut = kind == WidgetKind.APP_SHORTCUT
+        backgroundAlpha = if (isShortcut) state.shortcutBackgroundOpacity / 100f else 1f
+        if (isShortcut) (materialLayer?.background ?: background)?.alpha = (backgroundAlpha * 255).roundToInt()
+        val mode = if (backgroundAlpha == 0f) WidgetBackground.NONE else state.background
         if (backgroundMode != mode) {
             removeMaterialLayer()
             backgroundMode = mode
@@ -122,16 +134,36 @@ internal class WidgetCardView(
                 renderPhoto(state.collagePng, state.fullImageAlpha)
             }
             WidgetKind.APP_SHORTCUT -> {
-                if (state.app != renderedApp) {
+                if (state.app != renderedApp || state.shortcutLogoOnly != renderedLogoOnly ||
+                    state.shortcutTinted != renderedTinted) {
                     renderedApp = state.app
+                    renderedLogoOnly = state.shortcutLogoOnly
+                    renderedTinted = state.shortcutTinted
                     val (appName, icon) = WidgetLaunch.appearance(context, state.app)
-                    image?.setImageDrawable(icon)
+                    val logo = if (renderedLogoOnly) {
+                        WidgetLaunch.shortcutLogo(context, state.app, icon, renderedTinted)
+                    } else icon
+                    hasSeparateLogo = logo != null && logo !== icon
+                    image?.setImageDrawable(logo)
                     contentDescription = "$label · $appName"
                 }
-                image?.let { view ->
-                    view.scaleX = state.iconScale / 100f
-                    view.scaleY = state.iconScale / 100f
-                    view.colorFilter = if (state.monochromeIcon) monochrome else null
+                (image as ShortcutImage).let { view ->
+                    val tint = if (state.shortcutTinted) ShortcutTint(state.shortcutTint).color() else null
+                    view.useMaterial(state.shortcutActiveMaterial)
+                    val scale = state.iconScale / 100f * if (hasSeparateLogo) .68f else 1f
+                    view.scaleX = scale
+                    view.scaleY = scale
+                    if (tint != null) {
+                        if (hasSeparateLogo) view.setColorFilter(tint)
+                        else view.colorFilter = ColorMatrixColorFilter(ColorMatrix().apply {
+                            setSaturation(0f)
+                            postConcat(ColorMatrix().apply {
+                                setScale(Color.red(tint) / 255f, Color.green(tint) / 255f, Color.blue(tint) / 255f, 1f)
+                            })
+                        })
+                    } else {
+                        view.clearColorFilter()
+                    }
                 }
             }
             WidgetKind.CALENDAR -> calendar?.let { view ->
@@ -213,6 +245,7 @@ internal class WidgetCardView(
         backgroundAttempts = 0
         removeCallbacks(retryBackground)
         updateBackground()
+        (image as? ShortcutImage)?.refreshMaterial()
     }
 
     private fun updateBackground() {
@@ -222,7 +255,8 @@ internal class WidgetCardView(
             return
         }
         if (systemBackground != null && !isAttachedToWindow) return
-        val target = if (systemBackground == null) this else materialLayer ?: View(context).also {
+        val target = if (systemBackground == null) this
+        else materialLayer ?: View(context).also {
             it.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             it.addOnLayoutChangeListener { layer, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                 if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
@@ -237,6 +271,7 @@ internal class WidgetCardView(
         } else null
         if (material != null) {
             target.replaceBackground(material)
+            if (kind == WidgetKind.APP_SHORTCUT) material.alpha = (backgroundAlpha * 255).roundToInt()
             return
         }
         if (target.background == null || systemBackground == null) {
@@ -248,6 +283,7 @@ internal class WidgetCardView(
                 })
             }
         }
+        if (kind == WidgetKind.APP_SHORTCUT) target.background?.alpha = (backgroundAlpha * 255).roundToInt()
         if (systemBackground != null && ++backgroundAttempts <= 12) {
             postDelayed(retryBackground, 250)
         }
@@ -264,5 +300,98 @@ internal class WidgetCardView(
         if (background === drawable) return
         (background as? SystemWidgetBlur.Background)?.release()
         background = drawable
+    }
+
+    @SuppressLint("ViewConstructor")
+    private inner class ShortcutImage(context: Context) : ImageView(context) {
+        private var useMaterial = false
+        private var logo: Drawable? = null
+        private var surface: ActiveLogoMaterial.Surface? = null
+        private var surfaceResolved = false
+
+        fun useMaterial(use: Boolean) {
+            if (useMaterial == use) return
+            useMaterial = use
+            refreshMaterial()
+        }
+
+        fun refreshMaterial() {
+            surface?.release()
+            surface = null
+            surfaceResolved = false
+            invalidate()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            refreshMaterial()
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            refreshMaterial()
+        }
+
+        override fun onDetachedFromWindow() {
+            refreshMaterial()
+            super.onDetachedFromWindow()
+        }
+
+        override fun verifyDrawable(who: Drawable): Boolean = who === surface?.drawable || super.verifyDrawable(who)
+
+        override fun onDraw(canvas: Canvas) {
+            val icon = drawable
+            if (!useMaterial || icon == null || logoBackground == null || !canvas.isHardwareAccelerated) {
+                super.onDraw(canvas)
+                return
+            }
+            if (logo !== icon) {
+                logo = icon
+                refreshMaterial()
+            }
+            if (!surfaceResolved && width > 0 && height > 0 && !icon.bounds.isEmpty) {
+                surfaceResolved = true
+                val outline = runCatching { logoOutline(icon) }.getOrNull()
+                if (outline != null && !outline.isEmpty) {
+                    surface = logoBackground.invoke(this, outline)
+                    surface?.drawable?.callback = this
+                }
+            }
+            val material = surface?.drawable
+            if (material == null) {
+                super.onDraw(canvas)
+                return
+            }
+            material.draw(canvas)
+            // Keep the selected or original app color over the native frosted surface.
+            val foreground = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), 176)
+            super.onDraw(canvas)
+            canvas.restoreToCount(foreground)
+        }
+
+        private fun logoOutline(icon: Drawable): Path {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val maskCanvas = Canvas(bitmap)
+            maskCanvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
+            maskCanvas.concat(imageMatrix)
+            icon.draw(maskCanvas)
+            val row = IntArray(width)
+            val region = Region()
+            for (y in 0 until height) {
+                bitmap.getPixels(row, 0, width, 0, y, width, 1)
+                var start = -1
+                for (x in row.indices) {
+                    if (row[x] ushr 24 >= 128) {
+                        if (start < 0) start = x
+                    } else if (start >= 0) {
+                        region.op(start, y, x, y + 1, Region.Op.UNION)
+                        start = -1
+                    }
+                }
+                if (start >= 0) region.op(start, y, width, y + 1, Region.Op.UNION)
+            }
+            bitmap.recycle()
+            return region.boundaryPath
+        }
     }
 }

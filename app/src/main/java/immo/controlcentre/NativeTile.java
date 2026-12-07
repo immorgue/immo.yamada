@@ -3,12 +3,16 @@ package immo.controlcentre;
 import android.content.Context;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
+import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.VibratorManager;
 import android.text.TextUtils;
 import android.util.Log;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
+import android.view.ViewGroup;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -32,6 +36,7 @@ final class NativeTile implements TileSource {
         final Method tileIcon, iconImage, clickExpandable, expandableView;
         final SquareMaterial squareMaterial;
         final NativeOutline outline;
+        final FolderTileStroke folderStroke;
         final Object expandableFactory;
         final Object spans;
         final Field label, importantLabel, secondary, stateDescription, vendorDescription, state, icon, iconSupplier;
@@ -115,6 +120,7 @@ final class NativeTile implements TileSource {
             }
             ringer = threeStage;
             outline = NativeOutline.resolve(loader, base);
+            folderStroke = FolderTileStroke.resolve(loader);
             squareMaterial = SquareMaterial.resolve(loader, base);
             init = base.getMethod("init", tile);
             setStateImmediately = base.getMethod("setStateImmediately", tileState);
@@ -240,7 +246,7 @@ final class NativeTile implements TileSource {
     private final Map<View, MediaMaterial> squareMaterials = new IdentityHashMap<>();
 
     static final class NativeOutline {
-        private record Override(Object stock, Object custom, float radius) {}
+        private record Override(Object stock, Object custom, float radius, boolean circular) {}
 
         private final Method transition, backgroundView, getPath, setPath, invalidatePath, radius, weight;
         private final Method mediaCornerParams;
@@ -299,6 +305,12 @@ final class NativeTile implements TileSource {
 
         float apply(Object drawable, float requested, float fallback, boolean square)
                 throws ReflectiveOperationException {
+            return apply(drawable, requested, fallback, square, false, false);
+        }
+
+        private float apply(Object drawable, float requested, float fallback, boolean square, boolean circular,
+                            boolean smooth)
+                throws ReflectiveOperationException {
             if (!(drawable instanceof Drawable target)) return fallback;
             Object current = getPath.invoke(target);
             Override saved = overrides.get(target);
@@ -319,14 +331,16 @@ final class NativeTile implements TileSource {
                 else if (stock != null && synchronizedPaths.get(target) != stock) synchronize(target, stock);
                 return stock == null ? fallback : (float) radius.invoke(stock, target);
             }
-            if (saved != null && saved.custom() == current && Math.abs(saved.radius() - requested) < .1f) {
+            if (saved != null && saved.custom() == current && saved.circular() == circular
+                    && Math.abs(saved.radius() - requested) < .1f) {
                 return requested;
             }
             Float smoothness = stock == null ? null : (Float) weight.invoke(stock, target);
-            if (smoothness == null) smoothness = 3f;
+            if (circular) smoothness = null;
+            else if (smooth || smoothness == null) smoothness = 3f;
             Object custom = rounded.newInstance(requested, smoothness);
             set(target, custom);
-            overrides.put(target, new Override(stock, custom, requested));
+            overrides.put(target, new Override(stock, custom, requested, circular));
             return requested;
         }
 
@@ -369,6 +383,40 @@ final class NativeTile implements TileSource {
 
     boolean isThreeStageRinger() { return threeStageRinger; }
 
+    private View slidingAnchor;
+    private final Runnable clearSlide = () -> slidingAnchor = null;
+    private int lastRingerMode = -1;
+
+    private int ringerMode() {
+        AudioManager audio = context.getSystemService(AudioManager.class);
+        return audio == null ? -1 : audio.getRingerMode();
+    }
+
+    /** The user started sliding the ringer selector: tick each time the selected option changes. */
+    void beginSliding(View anchor) {
+        if (!threeStageRinger || anchor == null) return;
+        main.removeCallbacks(clearSlide);
+        lastRingerMode = ringerMode();
+        slidingAnchor = anchor;
+    }
+
+    /** The mode can still change right after the finger lifts, so the tick stays armed a moment longer. */
+    void endSliding(View anchor) {
+        if (anchor == null || slidingAnchor != anchor) return;
+        main.removeCallbacks(clearSlide);
+        main.postDelayed(clearSlide, 400);
+    }
+
+    private void tickIfRingerModeChanged() {
+        View anchor = slidingAnchor;
+        if (anchor == null || !threeStageRinger) return;
+        int mode = ringerMode();
+        if (mode == lastRingerMode) return;
+        lastRingerMode = mode;
+        anchor.post(() -> anchor.performHapticFeedback(Build.VERSION.SDK_INT >= 34
+                ? HapticFeedbackConstants.SEGMENT_TICK : HapticFeedbackConstants.CLOCK_TICK));
+    }
+
     boolean isThreeStageView(View view) {
         return threeStageRinger && api.ringer.tile().getDeclaringClass().isInstance(view);
     }
@@ -381,7 +429,55 @@ final class NativeTile implements TileSource {
         }
     }
 
+    View createCompactSurface() {
+        if (api.outline == null) return null;
+        View renderer = createView(TileLayout.Span.SMALL);
+        if (renderer == null) return null;
+        try {
+            View icon = resizeBadge(renderer);
+            if (icon != null) icon.setVisibility(View.INVISIBLE);
+            renderer.setClickable(false);
+            renderer.setLongClickable(false);
+            renderer.setFocusable(false);
+            renderer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            return renderer;
+        } catch (RuntimeException unavailable) {
+            releaseView(renderer);
+            return null;
+        }
+    }
+
+    void layoutCompactSurface(View renderer, int width, int height, float radius) {
+        try {
+            View background = (View) api.outline.backgroundView.invoke(renderer);
+            if (background.getWidth() != width || background.getHeight() != height) {
+                background.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+            }
+            int left = 0, top = 0;
+            for (var parent = background.getParent(); parent instanceof ViewGroup group && group != renderer;
+                 parent = group.getParent()) {
+                left -= group.getLeft();
+                top -= group.getTop();
+                group.setClipChildren(false);
+                group.setClipToPadding(false);
+            }
+            background.layout(left, top, left + width, top + height);
+            Drawable shape = (Drawable) api.outline.transition.invoke(renderer);
+            shape.setBounds(0, 0, width, height);
+            float maximum = Math.min(width, height) / 2f;
+            float clamped = Math.min(radius, maximum);
+            api.outline.apply(shape, clamped, clamped, false, clamped >= maximum, true);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            Log.d(ControlCentreModule.TAG, "Unable to lay out the compact tile material", unavailable);
+        }
+    }
+
     float cornerRadius(View renderer, float requested, float fallback, boolean square) {
+        return cornerRadius(renderer, requested, fallback, square, -1);
+    }
+
+    float cornerRadius(View renderer, float requested, float fallback, boolean square, float wideFraction) {
         if (api.outline == null) return requested < 0 ? fallback : requested;
         try {
             Drawable shape = (Drawable) api.outline.transition.invoke(renderer);
@@ -392,9 +488,26 @@ final class NativeTile implements TileSource {
                 }
                 if (square) fallback = updateSquareMaterial(renderer, fallback);
             }
-            return api.outline.apply(shape, requested, fallback, square);
+            float half = Math.min(shape.getBounds().width(), shape.getBounds().height()) / 2f;
+            if (wideFraction >= 0 && half > 0) {
+                // Stock tiles can inset their material inside the renderer, especially in folders.
+                // Resolve the slider against the drawable itself, not the enclosing tile.
+                return api.outline.apply(shape, half * wideFraction, fallback, false, wideFraction >= 1, true);
+            }
+            boolean capsule = !square && shape.getBounds().width() > shape.getBounds().height()
+                    && half > 0 && requested >= half;
+            return api.outline.apply(shape, capsule ? half : requested, fallback, square, capsule, false);
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             return requested < 0 ? fallback : requested;
+        }
+    }
+
+    void applyFolderStroke(View renderer, boolean enabled) {
+        if (renderer == null || api.outline == null || api.folderStroke == null) return;
+        try {
+            api.folderStroke.apply((Drawable) api.outline.transition.invoke(renderer), enabled);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            Log.d(ControlCentreModule.TAG, "Folder tile material unavailable", unavailable);
         }
     }
 
@@ -532,17 +645,28 @@ final class NativeTile implements TileSource {
             Object state = api.getState.invoke(tile);
             if (state == null) return;
             CharSequence label = readLabel(state);
-            CharSequence status = (CharSequence) api.secondary.get(state);
-            if (TextUtils.isEmpty(status)) status = (CharSequence) api.vendorDescription.get(state);
-            if (TextUtils.isEmpty(status)) status = (CharSequence) api.stateDescription.get(state);
+            tickIfRingerModeChanged();
             int value = api.state.getInt(state);
-            if (TextUtils.isEmpty(status)
-                    && (value == 0 || (api.toggleable != null && api.toggleable.getBoolean(state)) || api.toggleState.isInstance(state))) {
-                status = switch (value) {
-                    case 0 -> localized(context, "Unavailable", "Недоступно");
-                    case 2, 101 -> localized(context, "On", "Вкл.");
-                    default -> localized(context, "Off", "Выкл.");
-                };
+            boolean toggle = (api.toggleable != null && api.toggleable.getBoolean(state))
+                    || api.toggleState.isInstance(state);
+            boolean active = value == 2 || value == 101;
+            CharSequence status = (CharSequence) api.secondary.get(state);
+            // Like the stock panel: an off toggle shows no caption. labelDesc and stateDescription are
+            // accessibility strings, so they are only a fallback while the tile is on or not a toggle.
+            if (TextUtils.isEmpty(status) && (active || !toggle)) {
+                status = (CharSequence) api.vendorDescription.get(state);
+                if (TextUtils.isEmpty(status)) status = (CharSequence) api.stateDescription.get(state);
+            }
+            if (TextUtils.isEmpty(status)) {
+                if (value == 0) status = unavailableText(context);
+                else if (active && toggle) status = onText(context);
+                // An off toggle stays empty.
+            }
+            // Some system tiles hand over a bare on/off word (often English, or "켬" while the tile is
+            // off). Replace it by the tile's real state: "On" in the device language, or nothing.
+            if (!TextUtils.isEmpty(status) && value != 0) {
+                String word = status.toString().trim().toLowerCase(java.util.Locale.ROOT);
+                if (PLAIN_ON_OFF.contains(word)) status = active ? onText(context) : "";
             }
             Object icon = api.icon.get(state);
             Supplier<?> supplier = (Supplier<?>) api.iconSupplier.get(state);
@@ -592,6 +716,50 @@ final class NativeTile implements TileSource {
             action.invoke(tile, anchor != null ? anchor : api.fromView.invoke(api.expandableFactory, view));
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.w(ControlCentreModule.TAG, "System tile action failed", error);
+        }
+    }
+
+    /** Bare on/off captions the system may supply; they are replaced by the tile's real state. */
+    private static final java.util.Set<String> PLAIN_ON_OFF = java.util.Set.of(
+            "on", "off", "켬", "끔", "켜짐", "꺼짐", "вкл.", "вкл", "выкл.", "выкл",
+            "开", "关", "开启", "关闭", "オン", "オフ");
+
+    private static String language(Context context) {
+        return context.getResources().getConfiguration().getLocales().get(0).getLanguage();
+    }
+
+    /** "On" caption for an active toggle: a built-in table first, then the system's own string. */
+    private static String onText(Context context) {
+        switch (language(context)) {
+            case "ko": return "켬";
+            case "ru": return "Вкл.";
+            case "en": return "On";
+            default: break;
+        }
+        android.content.res.Resources resources = context.getResources();
+        String[][] candidates = {
+                {"android", "switch_bar_on"},
+                {context.getPackageName(), "switch_bar_on"},
+                {"android", "capital_on"},
+        };
+        for (String[] candidate : candidates) {
+            int id = resources.getIdentifier(candidate[1], "string", candidate[0]);
+            if (id == 0) continue;
+            try {
+                String text = resources.getString(id);
+                if (!TextUtils.isEmpty(text)) return text;
+            } catch (android.content.res.Resources.NotFoundException missing) {
+                // Try the next candidate.
+            }
+        }
+        return "On";
+    }
+
+    private static String unavailableText(Context context) {
+        switch (language(context)) {
+            case "ko": return "사용할 수 없음";
+            case "ru": return "Недоступно";
+            default: return "Unavailable";
         }
     }
 

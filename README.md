@@ -30,6 +30,10 @@ Use JDK 17 and Android SDK Platform 37.
 
 On Windows, use `gradlew.bat`. The APK is written to `app/build/outputs/apk/debug/`.
 
+## Translations
+
+Copy [the English strings](app/src/main/res/values/strings.xml) to `app/src/main/res/values-<language>/strings.xml`. Keep resource names, format placeholders such as `%1$d`, and the Android XML escaping. Omit entries marked `translatable="false"` and include the plural forms required by your language. Add the BCP 47 tag to [locales_config.xml](app/src/main/res/xml/locales_config.xml) and open a PR. For regional variants, use Android’s BCP 47 directory format, for example `values-b+pt+BR`. The app picker reads the same locale list as Android’s app-language settings.
+
 ## Bugs
 
 Include your device model, firmware build, Yamada version, and steps to reproduce. Attach the bug report from Yamada settings if available. [GitHub Issues](https://github.com/immorgue/immo.yamada/issues)

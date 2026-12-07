@@ -1,5 +1,7 @@
 package immo.yamada
 
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -7,6 +9,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -33,21 +39,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import immo.customizer.DashboardPage
+import immo.customizer.rememberSettingsColors
 import immo.customizer.SettingsColors
-import immo.customizer.SettingsHeaderEffect
-import immo.customizer.SettingsScaffold
 import androidx.lifecycle.lifecycleScope
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.SegmentButton
 import io.github.suqi8.coui.kmp.basic.Slider
+import io.github.suqi8.coui.kmp.basic.SliderDefaults
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
@@ -59,7 +70,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-class WidgetActivity : ComponentActivity() {
+open class WidgetActivity : ComponentActivity() {
+    protected open val standaloneWidgetEditor = true
     private var instances by mutableStateOf(emptyList<WidgetInstance>())
     private var saveError by mutableStateOf(false)
     private var photoTarget: WidgetInstance? = null
@@ -133,45 +145,50 @@ class WidgetActivity : ComponentActivity() {
         photoTarget = savedInstanceState?.getInt("photo_target")?.let(WidgetInstance::fromType)
         collageTarget = savedInstanceState?.getInt("collage_target")?.let(WidgetInstance::fromType)
         upgradeCollages()
+        if (!standaloneWidgetEditor) return
         setContent {
             val dark = isSystemInDarkTheme()
-            val colors = remember(dark) { SettingsColors(dark) }
+            val colors = rememberSettingsColors(dark)
             COUITheme(colors = colors.scheme) {
-                WidgetScreen(
-                    instances = instances.filter { it.active },
-                    colors = colors,
-                    onBack = ::finish,
-                    saveError = saveError,
-                    onAdd = ::add,
-                    onRemove = { removed ->
-                        updateInstances(instances.map { if (it.type == removed.type) it.copy(active = false) else it })
-                    },
-                    editor = { instance, onRemove ->
-                        WidgetEditor(
-                            instance = instance,
-                            draft = draft(instance),
-                            previewSurface = colors.preview,
-                            onRemove = onRemove,
-                            onChange = { settings -> lifecycleScope.launch { save(instance, settings) } },
-                            onChoosePhoto = {
-                                photoTarget = instance
-                                pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            onAddLayers = {
-                                collageTarget = instance
-                                pickCollage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            onRemovePhotoBackground = { remove -> updatePhoto(instance, removeBackground = remove) },
-                            onPhotoGrayscale = { grayscale ->
-                                if (instance.kind == WidgetKind.COLLAGE) updateCollageColor(instance, grayscale)
-                                else updatePhoto(instance, grayscale = grayscale)
-                            },
-                            onSaveCollage = { saveCollage(instance) },
-                        )
-                    },
-                )
+                WidgetEditorContent(colors, ::finish)
             }
         }
+    }
+
+    @Composable
+    internal fun WidgetEditorContent(colors: SettingsColors, onBack: () -> Unit) {
+        WidgetScreen(
+            instances = instances.filter { it.active },
+            onBack = onBack,
+            saveError = saveError,
+            onAdd = ::add,
+            onRemove = { removed ->
+                updateInstances(instances.map { if (it.type == removed.type) it.copy(active = false) else it })
+            },
+            editor = { instance, onRemove ->
+                WidgetEditor(
+                    instance = instance,
+                    draft = draft(instance),
+                    previewSurface = colors.preview,
+                    onRemove = onRemove,
+                    onChange = { settings -> lifecycleScope.launch { save(instance, settings) } },
+                    onChoosePhoto = {
+                        photoTarget = instance
+                        pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onAddLayers = {
+                        collageTarget = instance
+                        pickCollage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onRemovePhotoBackground = { remove -> updatePhoto(instance, removeBackground = remove) },
+                    onPhotoGrayscale = { grayscale ->
+                        if (instance.kind == WidgetKind.COLLAGE) updateCollageColor(instance, grayscale)
+                        else updatePhoto(instance, grayscale = grayscale)
+                    },
+                    onSaveCollage = { saveCollage(instance) },
+                )
+            },
+        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -338,7 +355,6 @@ private class WidgetDraft(settings: WidgetSettings.State, layers: List<CollageLa
 @OptIn(ExperimentalFoundationApi::class)
 private fun WidgetScreen(
     instances: List<WidgetInstance>,
-    colors: SettingsColors,
     onBack: () -> Unit,
     saveError: Boolean,
     onAdd: (WidgetKind) -> Unit,
@@ -347,26 +363,21 @@ private fun WidgetScreen(
 ) {
     val cache = remember { LazyLayoutCacheWindow(ahead = 180.dp, behind = 1600.dp) }
     val scroll = rememberLazyListState(cacheWindow = cache)
-    SettingsScaffold(
-        colors, stringResource(R.string.lock_screen_widgets), stringResource(R.string.customizer_back), onBack,
-        scrollOffset = {
-            if (scroll.firstVisibleItemIndex == 0) scroll.firstVisibleItemScrollOffset.toFloat() else Float.POSITIVE_INFINITY
-        },
-        headerEffect = SettingsHeaderEffect.BLUR,
-    ) { padding ->
-        LazyColumn(
-            Modifier.fillMaxSize(), state = scroll, contentPadding = padding,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item {
-                Box(if (instances.isEmpty() && !saveError) Modifier.fillParentMaxHeight() else Modifier) {
-                    WidgetCatalogPicker(onAdd)
-                }
+    DashboardPage(
+        title = stringResource(R.string.lock_screen_widgets),
+        backLabel = stringResource(R.string.customizer_back),
+        onBack = onBack,
+        scroll = scroll,
+        itemSpacing = 14.dp,
+    ) {
+        item {
+            Box(if (instances.isEmpty() && !saveError) Modifier.fillParentMaxHeight() else Modifier) {
+                WidgetCatalogPicker(onAdd)
             }
-            if (saveError) item { Text(stringResource(R.string.save_error), fontSize = 14.sp) }
-            items(instances, key = { it.type }, contentType = { it.kind }) { instance ->
-                editor(instance) { onRemove(instance) }
-            }
+        }
+        if (saveError) item { Text(stringResource(R.string.save_error), fontSize = 14.sp) }
+        items(instances, key = { it.type }, contentType = { it.kind }) { instance ->
+            editor(instance) { onRemove(instance) }
         }
     }
 }
@@ -389,6 +400,10 @@ private fun WidgetEditor(
     var opacity by rememberSaveable(state.opacity) { mutableIntStateOf(state.opacity) }
     var photoScale by rememberSaveable(state.photoScale) { mutableIntStateOf(state.photoScale) }
     var iconScale by rememberSaveable(state.iconScale) { mutableIntStateOf(state.iconScale) }
+    var shortcutTint by rememberSaveable(state.shortcutTint) { mutableIntStateOf(state.shortcutTint) }
+    var shortcutBackgroundOpacity by rememberSaveable(state.shortcutBackgroundOpacity) {
+        mutableIntStateOf(state.shortcutBackgroundOpacity)
+    }
     var text by rememberSaveable { mutableStateOf(state.text) }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -427,7 +442,8 @@ private fun WidgetEditor(
                 ) {
                     AndroidView(
                         factory = { WidgetCardView(it, kind) },
-                        update = { it.render(state.copy(opacity = opacity, photoScale = photoScale, iconScale = iconScale, text = text)) },
+                        update = { it.render(state.copy(opacity = opacity, photoScale = photoScale, iconScale = iconScale,
+                            shortcutTint = shortcutTint, shortcutBackgroundOpacity = shortcutBackgroundOpacity, text = text)) },
                         modifier = Modifier.size(if (kind.wide) 168.dp else 72.dp, 72.dp),
                     )
                 }
@@ -447,7 +463,8 @@ private fun WidgetEditor(
                     if (!state.photoGrayscale && !state.photoColorReady && state.photoPng.isNotEmpty()) {
                         Text(stringResource(R.string.photo_pick_color_source), fontSize = 14.sp)
                     }
-                    PhotoBackgroundToggle(state.photoRemoveBackground, enabled = !draft.busy, onChange = onRemovePhotoBackground)
+                    WidgetOptionToggle(stringResource(R.string.remove_photo_background),
+                        state.photoRemoveBackground, enabled = !draft.busy, onChange = onRemovePhotoBackground)
                     PercentageSlider(
                         stringResource(R.string.photo_scale, photoScale),
                         photoScale, WidgetSettings.PHOTO_SCALE_MIN..WidgetSettings.PHOTO_SCALE_MAX,
@@ -465,12 +482,25 @@ private fun WidgetEditor(
                 }
                 WidgetKind.APP_SHORTCUT -> {
                     WidgetAppPicker(state.app) { onChange(state.copy(app = it)) }
+                    WidgetOptionToggle(stringResource(R.string.shortcut_logo_only), state.shortcutLogoOnly) {
+                        onChange(draft.settings.copy(shortcutLogoOnly = it))
+                    }
                     SegmentButton(
-                        items = listOf(stringResource(R.string.icon_color), stringResource(R.string.icon_monochrome)),
-                        selectedIndex = if (state.monochromeIcon) 1 else 0,
-                        onSelectedIndexChange = { onChange(state.copy(monochromeIcon = it == 1)) },
+                        items = listOf(stringResource(R.string.icon_color), stringResource(R.string.shortcut_tinted)),
+                        selectedIndex = if (state.shortcutTinted) 1 else 0,
+                        onSelectedIndexChange = { onChange(draft.settings.copy(shortcutTinted = it == 1)) },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    AnimatedVisibility(
+                        visible = state.shortcutTinted,
+                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                    ) {
+                        ShortcutTintSliders(
+                            ShortcutTint(shortcutTint), { shortcutTint = it.packed() },
+                            { onChange(draft.settings.copy(shortcutTint = shortcutTint)) },
+                        )
+                    }
                     PercentageSlider(
                         stringResource(R.string.icon_scale, iconScale),
                         iconScale, WidgetSettings.ICON_SCALE_MIN..WidgetSettings.ICON_SCALE_MAX,
@@ -502,7 +532,23 @@ private fun WidgetEditor(
                     ) { Text(stringResource(R.string.save_text)) }
                 }
             }
-            if (kind != WidgetKind.APP_SHORTCUT) BackgroundSelector(state.background) { onChange(state.copy(background = it)) }
+            BackgroundSelector(state.background) {
+                if (kind == WidgetKind.APP_SHORTCUT && state.background == WidgetBackground.NONE &&
+                    it != WidgetBackground.NONE && shortcutBackgroundOpacity == 0) shortcutBackgroundOpacity = 100
+                onChange(draft.settings.copy(background = it, shortcutBackgroundOpacity = shortcutBackgroundOpacity))
+            }
+            if (kind == WidgetKind.APP_SHORTCUT) {
+                WidgetOptionToggle(stringResource(R.string.shortcut_active_material), state.shortcutActiveMaterial) {
+                    onChange(draft.settings.copy(shortcutActiveMaterial = it))
+                }
+            }
+            if (kind == WidgetKind.APP_SHORTCUT && state.background != WidgetBackground.NONE) {
+                PercentageSlider(
+                    stringResource(R.string.shortcut_background_opacity, shortcutBackgroundOpacity),
+                    shortcutBackgroundOpacity, 0..100, { shortcutBackgroundOpacity = it },
+                    { onChange(draft.settings.copy(shortcutBackgroundOpacity = shortcutBackgroundOpacity)) },
+                )
+            }
             PercentageSlider(
                 stringResource(R.string.widget_opacity, opacity), opacity, 0..100,
                 { opacity = it }, { onChange(draft.settings.copy(opacity = opacity)) },
@@ -512,15 +558,79 @@ private fun WidgetEditor(
 }
 
 @Composable
-private fun PercentageSlider(label: String, value: Int, limits: IntRange, onMove: (Int) -> Unit, onStop: () -> Unit) {
+private fun ShortcutTintSliders(tint: ShortcutTint, onMove: (ShortcutTint) -> Unit, onStop: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        PercentageSlider(
+            stringResource(R.string.shortcut_hue, tint.hue), tint.hue, 0..360,
+            { onMove(tint.copy(hue = it)) }, onStop,
+            hueSpectrum = true,
+        )
+        PercentageSlider(
+            stringResource(R.string.shortcut_saturation, tint.saturation), tint.saturation, 0..100,
+            { onMove(tint.copy(saturation = it)) }, onStop,
+            fill = Color(tint.copy(brightness = 100).color()),
+        )
+        PercentageSlider(
+            stringResource(R.string.shortcut_brightness, tint.brightness), tint.brightness, 0..100,
+            { onMove(tint.copy(brightness = it)) }, onStop,
+            fill = Color(tint.color()),
+        )
+    }
+}
+
+@Composable
+private fun PercentageSlider(
+    label: String, value: Int, limits: IntRange, onMove: (Int) -> Unit, onStop: () -> Unit,
+    fill: Color = Color.Unspecified,
+    hueSpectrum: Boolean = false,
+) {
+    val trackColors = when {
+        hueSpectrum -> SliderDefaults.sliderColors(foregroundColor = Color.Green, backgroundColor = Color.Green)
+        fill != Color.Unspecified -> SliderDefaults.sliderColors(foregroundColor = fill)
+        else -> SliderDefaults.sliderColors()
+    }
     Text(label, fontSize = 16.sp)
     Slider(
         value = value.toFloat(),
         onValueChange = { onMove(it.roundToInt()) },
         onValueChangeFinished = onStop,
         valueRange = limits.first.toFloat()..limits.last.toFloat(),
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+        modifier = Modifier.fillMaxWidth().then(if (hueSpectrum) hueSpectrumEffect() else Modifier)
+            .semantics { contentDescription = label },
+        colors = trackColors,
     )
+}
+
+@Composable
+private fun hueSpectrumEffect(): Modifier {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // Replace the green track pixels after COUI draws the animated shape. The thumb and shadow keep their own colors.
+    val shader = remember {
+        RuntimeShader(
+            """
+            uniform shader slider;
+            uniform float trackStart;
+            uniform float trackLength;
+            uniform float reverse;
+
+            half4 main(float2 p) {
+                half4 pixel = slider.eval(p);
+                half green = max(0.0, pixel.g - max(pixel.r, pixel.b));
+                float hue = clamp((p.x - trackStart) / trackLength, 0.0, 1.0);
+                hue = mix(hue, 1.0 - hue, reverse);
+                half3 spectrum = half3(clamp(abs(mod(hue * 6.0 + float3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0));
+                return half4(pixel.rgb - half3(0.0, green, 0.0) + spectrum * green, pixel.a);
+            }
+            """.trimIndent(),
+        )
+    }
+    return Modifier.graphicsLayer {
+        val inset = 14.dp.toPx()
+        shader.setFloatUniform("trackStart", inset)
+        shader.setFloatUniform("trackLength", (size.width - 2 * inset).coerceAtLeast(1f))
+        shader.setFloatUniform("reverse", if (rtl) 1f else 0f)
+        renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "slider").asComposeRenderEffect()
+    }
 }
 
 @Composable

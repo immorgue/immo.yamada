@@ -4,7 +4,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import java.io.File
 import java.text.Collator
 
 internal data class LaunchableApp(val packageName: String, val label: String)
@@ -32,6 +38,45 @@ internal object WidgetLaunch {
         }.getOrElse {
             "Yamada" to runCatching { manager.getApplicationIcon(LOCKERY) }.getOrNull()
         }
+    }
+
+    fun shortcutLogo(context: Context, packageName: String, icon: Drawable?, tinted: Boolean): Drawable? {
+        val target = packageName.ifEmpty { LOCKERY }
+        val flux = if (tinted && target.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) {
+            runCatching {
+                sequenceOf("/my_product", "/my_stock", "/my_region", "/my_carrier", "/product", "/system_ext")
+                    .map { File("$it/media/theme/uxicons/hdpi/$target/monochrome.png") }
+                    .firstOrNull { it.canRead() }
+                    ?.let { BitmapFactory.decodeFile(it.path) }
+            }.getOrNull()
+        } else null
+        val bitmap = flux ?: (icon as? AdaptiveIconDrawable)?.let { adaptive ->
+            val logo = (if (tinted) adaptive.monochrome ?: adaptive.foreground else adaptive.foreground)
+                ?.mutate() ?: return@let null
+            Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888).also {
+                logo.setBounds(0, 0, it.width, it.height)
+                logo.draw(Canvas(it))
+            }
+        } ?: return icon
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        if (flux == null && listOf(0, bitmap.width - 1, pixels.size - bitmap.width, pixels.lastIndex)
+                .all { pixels[it] ushr 24 >= 240 }) return icon
+        var left = bitmap.width
+        var top = bitmap.height
+        var right = 0
+        var bottom = 0
+        pixels.forEachIndexed { index, pixel ->
+            if (pixel ushr 24 < 12) return@forEachIndexed
+            val x = index % bitmap.width
+            val y = index / bitmap.width
+            left = minOf(left, x)
+            top = minOf(top, y)
+            right = maxOf(right, x + 1)
+            bottom = maxOf(bottom, y + 1)
+        }
+        if (right <= left || bottom <= top) return icon
+        return BitmapDrawable(context.resources, Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top))
     }
 
     fun intent(context: Context, kind: WidgetKind, state: WidgetSettings.State): Intent? {

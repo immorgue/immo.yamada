@@ -208,8 +208,10 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         api.mountRight.setInt(mountParams, 0);
         api.mountTop.setInt(mountParams, 0);
         settingsListener = (preferences, key) -> {
-            if (key == null || PanelSettings.ENABLED.equals(key) || PanelSettings.CASCADE.equals(key)
-                    || PanelSettings.APPEARANCE.equals(key) || PanelSettings.WIDE_FOLDERS.equals(key)) {
+            if (key == null || PanelSettings.ENABLED.equals(key) || PanelSettings.MODULE_ENABLED.equals(key)
+                    || PanelSettings.CASCADE.equals(key)
+                    || PanelSettings.APPEARANCE.equals(key) || PanelSettings.WIDE_FOLDERS.equals(key)
+                    || PanelSettings.WHITE_WIDE_TILES.equals(key)) {
                 root.post(applySettings);
             }
         };
@@ -222,10 +224,11 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     private void loadSetting() {
         if (closed) return;
         try {
-            enabled = settings.getBoolean(PanelSettings.ENABLED, false);
+            enabled = PanelSettings.moduleEnabled(settings) && settings.getBoolean(PanelSettings.ENABLED, false);
             openingCascade = Math.max(0, Math.min(200, settings.getInt(PanelSettings.CASCADE, 100))) / 100f;
             grid.setAppearance(PanelSettings.readAppearance(settings));
             grid.setWideFolders(settings.getBoolean(PanelSettings.WIDE_FOLDERS, false));
+            grid.setWhiteWideTiles(settings.getBoolean(PanelSettings.WHITE_WIDE_TILES, false));
         } catch (RuntimeException error) {
             Log.w(ControlCentreModule.TAG, "Unable to read the grid setting", error);
         }
@@ -236,6 +239,10 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     @Override public boolean onPreDraw() {
         if (closed) return true;
         try {
+            // Back gesture or swipe-up: close an expanded folder together with the panel.
+            if (api.closing.getBoolean(controller)) {
+                grid.collapseFolderForPanelClose(!api.editing.getBoolean(controller));
+            }
             String blocked = null;
             if (!enabled) blocked = "disabled in remote preferences";
             else if (isLockScreenShowing() && api.unlockFromQuickSettings == null) {
@@ -385,9 +392,9 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         return owner == controller && active && enabled;
     }
 
-    View dialogAnchor(View stock, String spec) {
+    View dialogAnchor(View stock, String spec, boolean opening) {
         if (!active || !enabled || !root.isShown() || stock.getRootView() != root.getRootView()) return null;
-        return grid.dialogAnchor(spec);
+        return grid.dialogAnchor(spec, opening);
     }
 
     Object controller() { return controller; }

@@ -30,6 +30,10 @@
 
 В Windows используйте `gradlew.bat`. APK появится в `app/build/outputs/apk/debug/`.
 
+## Перевод
+
+Скопируйте [английский файл строк](app/src/main/res/values/strings.xml) в `app/src/main/res/values-<язык>/strings.xml`. Сохраните имена ресурсов, параметры вроде `%1$d` и экранирование Android XML. Пропустите строки с `translatable="false"` и добавьте формы множественного числа для своего языка. Добавьте код BCP 47 в [locales_config.xml](app/src/main/res/xml/locales_config.xml) и откройте PR. Для регионального варианта используйте формат Android, например `values-b+pt+BR`. Этот список используется и в приложении, и в системных настройках языка.
+
 ## Ошибки
 
 Укажите модель устройства, сборку прошивки, версию Yamada и шаги воспроизведения. Если возможно, приложите багрепорт из настроек Yamada. [GitHub Issues](https://github.com/immorgue/immo.yamada/issues)

@@ -9,11 +9,16 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
     </queries>
     <application
         android:name="immo.yamada.LockeryApplication"
         android:icon="@mipmap/ic_customizer"
         android:label="@string/customizer_name"
+        android:localeConfig="@xml/locales_config"
         android:description="@string/customizer_description"
         android:theme="@style/Theme.Lockery">
         <provider
@@ -25,7 +30,8 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/bug_report_paths" />
         </provider>
-        <activity android:name="immo.customizer.CustomizerActivity" android:exported="false" android:launchMode="singleTop" />
+        <activity android:name="immo.customizer.CustomizerActivity" android:exported="false"
+            android:enableOnBackInvokedCallback="true" android:launchMode="singleTop" />
         <activity-alias android:name="immo.yamada.MainActivity"
             android:targetActivity="immo.customizer.CustomizerActivity" android:exported="true">
             <intent-filter>
@@ -34,6 +40,7 @@
             </intent-filter>
         </activity-alias>
         <activity android:name="immo.customizer.CustomizerDetailActivity" android:exported="false"
+            android:enableOnBackInvokedCallback="true"
             android:theme="@style/Theme.Lockery.SettingsPage" />
         <activity android:name="immo.yamada.WidgetActivity" android:exported="false"
             android:theme="@style/Theme.Lockery.SettingsPage" />

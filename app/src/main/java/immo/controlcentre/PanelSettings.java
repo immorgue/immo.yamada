@@ -15,11 +15,13 @@ import java.util.List;
 
 public final class PanelSettings {
     public static final String PREFERENCES = "panel_settings";
+    public static final String MODULE_ENABLED = "module_enabled";
     static final String ENABLED = "enabled";
     static final String CASCADE = "opening_cascade";
     private static final int DEFAULT_CASCADE = 100;
     static final String APPEARANCE = "tile_appearance";
     static final String WIDE_FOLDERS = "wide_folders";
+    static final String WHITE_WIDE_TILES = "white_wide_tiles";
     private static final String RADIUS_FORMAT = "radius,";
     // 900 is divisible by both the old 90-degree scale and the 100-percent scale.
     private static final int MAX_RADIUS = 900;
@@ -100,6 +102,20 @@ public final class PanelSettings {
                 .getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
     }
 
+    public static boolean moduleConfigured(Context context) {
+        return moduleEnabled(local(context));
+    }
+
+    public static boolean moduleEnabled(SharedPreferences preferences) {
+        return preferences.getBoolean(MODULE_ENABLED, true);
+    }
+
+    public static boolean setModuleConfigured(Context context, boolean enabled) {
+        if (!local(context).edit().putBoolean(MODULE_ENABLED, enabled).commit()) return false;
+        publishLater(context, true);
+        return true;
+    }
+
     public static boolean configured(Context context) {
         SharedPreferences preferences = local(context);
         if (preferences.contains(ENABLED)) return preferences.getBoolean(ENABLED, false);
@@ -131,6 +147,16 @@ public final class PanelSettings {
 
     public static boolean setWideFolders(Context context, boolean enabled) {
         if (!local(context).edit().putBoolean(WIDE_FOLDERS, enabled).commit()) return false;
+        publishLater(context, false);
+        return true;
+    }
+
+    public static boolean configuredWhiteWideTiles(Context context) {
+        return local(context).getBoolean(WHITE_WIDE_TILES, false);
+    }
+
+    public static boolean setWhiteWideTiles(Context context, boolean enabled) {
+        if (!local(context).edit().putBoolean(WHITE_WIDE_TILES, enabled).commit()) return false;
         publishLater(context, false);
         return true;
     }
@@ -203,15 +229,21 @@ public final class PanelSettings {
         try {
             SharedPreferences preferences = connected.getRemotePreferences(PREFERENCES);
             boolean enabled = configured(context);
+            boolean moduleEnabled = moduleConfigured(context);
             int cascade = configuredCascade(context);
             boolean wideFolders = configuredWideFolders(context);
+            boolean whiteWideTiles = configuredWhiteWideTiles(context);
             String appearance = local(context).getString(APPEARANCE, "");
             if (!preferences.contains(ENABLED) || preferences.getBoolean(ENABLED, false) != enabled
+                    || moduleEnabled(preferences) != moduleEnabled
                     || preferences.getInt(CASCADE, DEFAULT_CASCADE) != cascade
                     || !appearance.equals(preferences.getString(APPEARANCE, ""))
-                    || preferences.getBoolean(WIDE_FOLDERS, false) != wideFolders) {
-                if (!preferences.edit().putBoolean(ENABLED, enabled).putInt(CASCADE, cascade)
-                        .putString(APPEARANCE, appearance).putBoolean(WIDE_FOLDERS, wideFolders).commit()) {
+                    || preferences.getBoolean(WIDE_FOLDERS, false) != wideFolders
+                    || preferences.getBoolean(WHITE_WIDE_TILES, false) != whiteWideTiles) {
+                if (!preferences.edit().putBoolean(ENABLED, enabled)
+                        .putBoolean(MODULE_ENABLED, moduleEnabled).putInt(CASCADE, cascade)
+                        .putString(APPEARANCE, appearance).putBoolean(WIDE_FOLDERS, wideFolders)
+                        .putBoolean(WHITE_WIDE_TILES, whiteWideTiles).commit()) {
                     Log.w(ControlCentreModule.TAG, "Unable to publish grid settings to LSPosed");
                 }
             }

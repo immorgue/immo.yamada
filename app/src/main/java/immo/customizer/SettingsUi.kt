@@ -3,58 +3,28 @@ package immo.customizer
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,34 +34,59 @@ import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Icon
-import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.SmallTitle
-import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
 import io.github.suqi8.coui.kmp.basic.Switch
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.ViewBlurStyle
-import io.github.suqi8.coui.kmp.blur.blur
 import io.github.suqi8.coui.kmp.blur.couiViewBlur
-import io.github.suqi8.coui.kmp.blur.drawBackdrop
-import io.github.suqi8.coui.kmp.blur.layerBackdrop
-import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
-import io.github.suqi8.coui.kmp.effect.LocalMaterialBackdrop
 import io.github.suqi8.coui.kmp.effect.MaterialBackdropProvider
 import io.github.suqi8.coui.kmp.theme.darkColorScheme
 import io.github.suqi8.coui.kmp.theme.lightColorScheme
 
-internal class SettingsColors(private val dark: Boolean) {
-    val canvas = if (dark) Color.Black else Color(0xFFF0F1F2)
-    val card = if (dark) Color(0xFF1A1A1A) else Color.White
+@Composable
+internal fun rememberSettingsColors(dark: Boolean): SettingsColors {
+    val accent = colorResource(if (dark) android.R.color.system_accent1_300 else android.R.color.system_accent1_600)
+    val fill = colorResource(android.R.color.system_accent1_700)
+    val neutral = colorResource(if (dark) android.R.color.system_neutral1_900 else android.R.color.system_neutral1_50)
+    return remember(dark, accent, fill, neutral) { SettingsColors(dark, accent, fill, neutral) }
+}
+
+internal class SettingsColors(dark: Boolean, val accent: Color, fill: Color, neutral: Color) {
+    val canvas = lerp(neutral, accent, if (dark) .035f else .025f)
+    val card = lerp(if (dark) Color(0xFF262626) else Color.White, accent, if (dark) .075f else .02f)
     val primary = if (dark) Color(0xE6FFFFFF) else Color(0xE6000000)
     val secondary = if (dark) Color(0x8AFFFFFF) else Color(0x8A000000)
     val divider = if (dark) Color(0x33FFFFFF) else Color(0x1F000000)
     val chevron = if (dark) Color(0x4DFFFFFF) else Color(0x42000000)
-    val accent = if (dark) Color(0xFF1A8CFF) else Color(0xFF0080FF)
     val preview = if (dark) Color(0xFF333333) else Color(0xFF535353)
+    private val softAccent = accent.copy(alpha = if (dark) .22f else .12f)
+    private val elevated = lerp(card, accent, if (dark) .11f else .06f)
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
-        primary = accent,
+        primary = fill,
+        onPrimary = Color.White,
+        secondary = softAccent,
+        link = accent,
+        disable = accent.copy(alpha = .30f),
+        containerTheme = fill,
+        containerThemeHalftone = softAccent,
+        textColorHighlight = softAccent,
+        focus = softAccent,
+        focusOutline = accent.copy(alpha = .46f),
+        tips = accent,
+        additional = accent,
+        assist = accent,
+        background = canvas,
+        backgroundElevatedWithCard = canvas,
+        backgroundElevated = card,
+        surface = card,
+        surfaceContainerHighest = card,
+        card = card,
+        cardPressed = elevated,
+        backgroundTop = elevated,
+        surfaceTop = elevated,
+        bar = card,
+        bottomBar = card,
         primaryText = accent,
         labelTheme = accent,
         primaryTextOnPopup = accent,
@@ -105,94 +100,19 @@ internal class SettingsColors(private val dark: Boolean) {
         sliderBackground = if (dark) Color(0xFF333333) else Color(0xFFD6D6D6),
     )
 
-    fun accent(icon: SettingsIcon): Color = if (icon == SettingsIcon.GRID) accent else scheme.purple
 }
 
 internal enum class SettingsIcon(val drawable: Int) {
     GRID(R.drawable.ic_module_controls),
     WIDGETS(R.drawable.ic_module_widgets),
+    SETTINGS(R.drawable.ic_dashboard_settings),
+    ABOUT(R.drawable.ic_tab_about),
+    TELEGRAM(R.drawable.ic_settings_messages),
+    REPOSITORY(R.drawable.ic_settings_code),
+    DIAGNOSTICS(R.drawable.ic_settings_export),
+    LANGUAGE(R.drawable.ic_settings_language),
+    APPEARANCE(R.drawable.ic_settings_appearance),
 }
-
-@Composable
-internal fun SettingsScaffold(
-    colors: SettingsColors,
-    title: String,
-    backLabel: String,
-    onBack: (() -> Unit)?,
-    scrollOffset: () -> Float,
-    expandedTitle: Boolean = true,
-    bottomOverlay: Dp = 0.dp,
-    headerEffect: SettingsHeaderEffect = SettingsHeaderEffect.FROSTED,
-    toolbarActions: @Composable RowScope.() -> Unit = {},
-    content: @Composable (PaddingValues) -> Unit,
-) {
-    val backdrop = rememberLayerBackdrop()
-    val density = LocalDensity.current
-    val safe = WindowInsets.safeDrawing.asPaddingValues()
-    val status = safe.calculateTopPadding()
-    val bottom = safe.calculateBottomPadding() + bottomOverlay
-    val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val extraTop = (status - statusBar).coerceAtLeast(0.dp)
-    var barHeight by remember { mutableStateOf<Dp?>(null) }
-    var titleHeight by remember { mutableStateOf(64.dp) }
-    val titleRange = with(density) { titleHeight.toPx().coerceAtLeast(1f) }
-    val titleTop = barHeight ?: (status + 56.dp)
-    fun progress() = if (expandedTitle) (scrollOffset() / titleRange).coerceIn(0f, 1f) else 1f
-    val materialBackdrop = rememberSettingsBackdrop(backdrop)
-    val showBlur by remember(scrollOffset) { derivedStateOf { scrollOffset() > 0f } }
-    Box(
-        Modifier.fillMaxSize().background(colors.canvas)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Box(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
-            Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(colors.canvas)) {
-                content(
-                    PaddingValues(
-                        start = 16.dp, end = 16.dp,
-                        top = titleTop + (if (expandedTitle) titleHeight else 0.dp) + 6.dp,
-                        bottom = bottom + 18.dp,
-                    ),
-                )
-                if (expandedTitle) Text(
-                    title,
-                    Modifier.fillMaxWidth().offset(y = titleTop)
-                        .onSizeChanged { titleHeight = with(density) { it.height.toDp() }.coerceAtLeast(1.dp) }
-                        .graphicsLayer {
-                            val fraction = progress()
-                            translationY = -fraction * titleRange
-                            alpha = 1f - fraction
-                        }
-                        .semantics {
-                            heading()
-                            if (progress() > .55f) hideFromAccessibility()
-                        }
-                        .padding(start = 16.dp, end = 16.dp, top = 3.dp, bottom = 7.dp),
-                    color = colors.primary,
-                    fontSize = if (onBack == null) 36.sp else 32.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            when (headerEffect) {
-                SettingsHeaderEffect.FROSTED -> if (showBlur) SettingsScrollEdge(colors.canvas, backdrop, status, titleTop)
-                SettingsHeaderEffect.BLUR -> if (showBlur) SettingsScrollEdge(null, backdrop, status, titleTop)
-                SettingsHeaderEffect.NONE -> Unit
-            }
-            CompositionLocalProvider(LocalMaterialBackdrop provides materialBackdrop) {
-                SettingsToolbar(
-                    title, colors, backLabel, onBack, ::progress,
-                    Modifier.onSizeChanged { barHeight = with(density) { it.height.toDp() } }
-                        .padding(top = extraTop),
-                    toolbarActions,
-                )
-            }
-        }
-    }
-}
-
-internal enum class SettingsHeaderEffect { FROSTED, BLUR, NONE }
 
 @Composable
 internal fun rememberSettingsBackdrop(backdrop: LayerBackdrop): MaterialBackdropProvider = remember(backdrop) {
@@ -206,90 +126,16 @@ internal fun rememberSettingsBackdrop(backdrop: LayerBackdrop): MaterialBackdrop
 }
 
 @Composable
-private fun SettingsToolbar(
-    title: String,
-    colors: SettingsColors,
-    backLabel: String,
-    onBack: (() -> Unit)?,
-    progress: () -> Float,
-    modifier: Modifier,
-    actions: @Composable RowScope.() -> Unit,
-) {
-    val compact = ((progress() - .55f) / .45f).coerceIn(0f, 1f)
-    SmallTopAppBar(
-        title = if (compact == 0f) "" else title,
-        modifier = modifier,
-        color = Color.Transparent,
-        titleColor = colors.primary.copy(alpha = compact),
-        showDivider = false,
-        defaultWindowInsetsPadding = false,
-        actions = actions,
-        navigationIcon = {
-            if (onBack != null) {
-                IconButton(onClick = onBack, material = true) {
-                    Icon(
-                        painterResource(R.drawable.coui_back_arrow_normal), contentDescription = backLabel,
-                        modifier = Modifier.size(24.dp), tint = colors.primary,
-                    )
-                }
-            }
-        },
-    )
-}
-
-@Composable
-private fun SettingsScrollEdge(surface: Color?, backdrop: LayerBackdrop, status: Dp, edge: Dp) {
-    val radius = with(LocalDensity.current) { (if (surface == null) 22.dp else 26.dp).toPx() }
-    val tint = if (surface == null) Modifier else Modifier.drawWithCache {
-        val statusFraction = (status / edge).coerceIn(.05f, .55f)
-        val scrim = Brush.verticalGradient(
-            0f to surface.copy(alpha = .90f), statusFraction to surface.copy(alpha = .82f),
-            1f to surface.copy(alpha = .62f), endY = edge.toPx(),
-        )
-        onDrawBehind { drawRect(scrim) }
-    }
-    Box(
-        Modifier.fillMaxWidth().height(edge + 24.dp)
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithCache {
-                val mask = Brush.verticalGradient(
-                    0f to Color.White, .35f to Color.White.copy(alpha = .84f),
-                    .75f to Color.White.copy(alpha = .20f), 1f to Color.Transparent,
-                    startY = (edge - 8.dp).toPx(), endY = size.height,
-                )
-                onDrawWithContent {
-                    drawContent()
-                    drawRect(mask, blendMode = BlendMode.DstIn)
-                }
-            }
-            .drawBackdrop(backdrop = backdrop, shape = { RectangleShape }, effects = { blur(radius) }, highlight = { null })
-            .then(tint),
-    )
-}
-
-@Composable
 internal fun SettingsPage(
-    colors: SettingsColors,
     title: String,
     backLabel: String,
-    onBack: (() -> Unit)?,
-    expandedTitle: Boolean = true,
-    bottomOverlay: Dp = 0.dp,
-    headerEffect: SettingsHeaderEffect = SettingsHeaderEffect.FROSTED,
-    toolbarActions: @Composable RowScope.() -> Unit = {},
+    onBack: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val scroll = rememberScrollState()
-    SettingsScaffold(
-        colors, title, backLabel, onBack, scrollOffset = { scroll.value.toFloat() },
-        expandedTitle = expandedTitle, bottomOverlay = bottomOverlay, headerEffect = headerEffect,
-        toolbarActions = toolbarActions,
-    ) { padding ->
-        Column(
-            Modifier.fillMaxSize().verticalScroll(scroll).padding(padding),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            content = content,
-        )
+    DashboardPage(title, backLabel = backLabel, onBack = onBack) {
+        item("settings") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+        }
     }
 }
 
@@ -327,17 +173,18 @@ internal fun SettingsRow(
     value: String? = null,
     icon: SettingsIcon? = null,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
 ) {
     BasicComponent(
         title = title, summary = summary, enabled = enabled, onClick = onClick,
         insideMargin = if (icon == null) preferencePadding else modulePadding,
-        modifier = Modifier.heightIn(min = 54.dp),
+        modifier = modifier.heightIn(min = 54.dp),
         startAction = if (icon == null) null else {
             {
                 Icon(
                     painterResource(icon.drawable), contentDescription = null,
-                    modifier = Modifier.size(23.dp), tint = colors.accent(icon),
+                    modifier = Modifier.size(23.dp), tint = colors.accent,
                 )
             }
         },
@@ -356,7 +203,7 @@ internal fun SettingsRow(
 @Composable
 internal fun SettingsToggle(
     title: String,
-    summary: String,
+    summary: String?,
     checked: Boolean,
     enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
