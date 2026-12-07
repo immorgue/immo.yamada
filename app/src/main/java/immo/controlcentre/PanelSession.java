@@ -137,6 +137,16 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     private final ViewGroup tilePanel;
     private final View personal, other, landscapeOther, indicator, indicatorDots, bottomIndicator;
     private final TileGrid.Pager scroll;
+    private final PageRail rail;
+    private final FrameLayout.LayoutParams railParams;
+    private boolean railEnabled, railMounted, railMediaFailed;
+    private RailMediaPanel railMedia;
+    private final List<RailPanel> railPanels = new ArrayList<>();
+    private boolean railPanelsLoaded;
+    private final Context storage;
+    private PanelSettings.Appearance appearance = PanelSettings.defaultAppearance();
+    private boolean wideFolders;
+    private boolean whiteWideTiles;
     private final TileGrid grid;
     private final NativeWidgets.SliderPair sliderPair;
     private final SharedPreferences settings;
@@ -192,7 +202,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         Context context = root.getContext();
         sliderPair = NativeWidgets.SliderPair.create(api.widgets, other.getContext(), model);
         keyguard = context.getSystemService(KeyguardManager.class);
-        Context storage = context.createDeviceProtectedStorageContext();
+        storage = context.createDeviceProtectedStorageContext();
         this.settings = settings;
         gridPreferences = new GridPreferences(storage.getSharedPreferences(
                 "immo.controlcentre.systemui", Context.MODE_PRIVATE));
@@ -200,9 +210,13 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
                 api.reflow == null ? null : api.reflow.animator(personalController),
                 this::isLockScreenShowing, this::requestUnlock, api.controller.getClassLoader(), root);
         scroll = new TileGrid.Pager(context);
+        scroll.panelChanged = this::updateStockAddButton;
         scroll.setStockSettingsButton(findStockView(root, "quicksettings_settings_button"));
         scroll.setId(View.generateViewId());
         scroll.addView(grid, new FrameLayout.LayoutParams(-1, -2));
+        rail = new PageRail(context, scroll, new RailHost());
+        railParams = new FrameLayout.LayoutParams(dp(PageRail.widthDp()), 0);
+        scroll.setPageScrollListener(rail::onPageScroll);
         mountParams = (ViewGroup.MarginLayoutParams) api.mountLayout.newInstance(0, 0);
         api.mountLeft.setInt(mountParams, 0);
         api.mountRight.setInt(mountParams, 0);
@@ -211,7 +225,8 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             if (key == null || PanelSettings.ENABLED.equals(key) || PanelSettings.MODULE_ENABLED.equals(key)
                     || PanelSettings.CASCADE.equals(key)
                     || PanelSettings.APPEARANCE.equals(key) || PanelSettings.WIDE_FOLDERS.equals(key)
-                    || PanelSettings.WHITE_WIDE_TILES.equals(key)) {
+                    || PanelSettings.WHITE_WIDE_TILES.equals(key) || PanelSettings.PAGE_RAIL.equals(key)
+                    || PanelSettings.PAGE_RAIL_ICONS.equals(key)) {
                 root.post(applySettings);
             }
         };
@@ -226,9 +241,14 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         try {
             enabled = PanelSettings.moduleEnabled(settings) && settings.getBoolean(PanelSettings.ENABLED, false);
             openingCascade = Math.max(0, Math.min(200, settings.getInt(PanelSettings.CASCADE, 100))) / 100f;
-            grid.setAppearance(PanelSettings.readAppearance(settings));
-            grid.setWideFolders(settings.getBoolean(PanelSettings.WIDE_FOLDERS, false));
-            grid.setWhiteWideTiles(settings.getBoolean(PanelSettings.WHITE_WIDE_TILES, false));
+            appearance = PanelSettings.readAppearance(settings);
+            wideFolders = settings.getBoolean(PanelSettings.WIDE_FOLDERS, false);
+            whiteWideTiles = settings.getBoolean(PanelSettings.WHITE_WIDE_TILES, false);
+            grid.setAppearance(appearance);
+            grid.setWideFolders(wideFolders);
+            grid.setWhiteWideTiles(whiteWideTiles);
+            railEnabled = settings.getBoolean(PanelSettings.PAGE_RAIL, false);
+            rail.setIcons(PanelSettings.readRailIcons(settings));
         } catch (RuntimeException error) {
             Log.w(ControlCentreModule.TAG, "Unable to read the grid setting", error);
         }
@@ -240,9 +260,11 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         if (closed) return true;
         try {
             // Back gesture or swipe-up: close an expanded folder together with the panel.
-            if (api.closing.getBoolean(controller)) {
+            boolean closingNow = api.closing.getBoolean(controller);
+            if (closingNow) {
                 grid.collapseFolderForPanelClose(!api.editing.getBoolean(controller));
             }
+            updateCloseFade(closingNow);
             String blocked = null;
             if (!enabled) blocked = "disabled in remote preferences";
             else if (isLockScreenShowing() && api.unlockFromQuickSettings == null) {
@@ -281,6 +303,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             boolean editing = api.editing.getBoolean(controller);
             stockEditing = editing;
             boolean adding = api.adding.getBoolean(controller);
+            trackCatalogPanel(adding);
             boolean resting = (boolean) api.fullyExpanded.invoke(controller)
                     && !api.tracking.getBoolean(controller) && !api.closing.getBoolean(controller);
             boolean horizontalSwipe = nativeHorizontalSwipe
@@ -322,6 +345,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             grid.setTileNames(stockTileNamesEnabled());
             grid.setEditing(editing && !adding && !landscape && !locked);
             activate();
+            updateRail(adding, horizontalSwipe, editing, locked);
             grid.refreshPluginHosts(root.isShown() && tilePanel.isShown(), editing);
             reportGridStatus(locked ? "active on lock screen" : "active");
             grid.setListening(root.isShown() && tilePanel.isShown());
@@ -408,6 +432,105 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         return owner == model && active && enabled && api.adding.getBoolean(controller);
     }
 
+    /** Extra rail panel (0-based) the stock catalog was opened from, or -1 for the main panel. */
+    private int catalogPanel = -1;
+    private boolean wasAdding;
+
+    /** Remembers which extra panel the stock catalog was opened from, and shows it again afterwards. */
+    private void trackCatalogPanel(boolean adding) {
+        if (adding == wasAdding) return;
+        wasAdding = adding;
+        if (adding) {
+            catalogPanel = -1;
+            if (railMounted) {
+                View shown = scroll.viewOfPanel(scroll.currentPanel());
+                for (int i = 0; i < railPanels.size(); i++) if (railPanels.get(i) == shown) catalogPanel = i;
+            }
+            if (catalogPanel >= 0) {
+                Log.i(ControlCentreModule.TAG, "Rail catalog: adding to extra panel " + catalogPanel);
+                // Once the catalog has loaded, log its model to find what greys out the main panel's tiles.
+                root.postDelayed(() -> {
+                    if (!closed) CatalogDiag.dumpOnce(model);
+                }, 800);
+                root.postDelayed(() -> {
+                    if (!closed) CatalogDiag.dumpCatalog(root, model);
+                }, 1500);
+            }
+        } else if (catalogPanel >= 0) {
+            int panel = catalogPanel;
+            catalogPanel = -1;
+            root.post(() -> {
+                if (closed || panel >= railPanels.size()) return;
+                int index = scroll.panelOfView(railPanels.get(panel));
+                if (index >= 0) scroll.showPanelAfterLayout(index);
+            });
+        }
+    }
+
+    /** Adds a tile picked in the stock catalog to the extra panel it was opened from. */
+    boolean addCatalogTileToRailPanel(Object owner, Object info) throws ReflectiveOperationException {
+        if (owner != model || catalogPanel < 0) return false;
+        Object data = api.data.invoke(info);
+        String spec = catalogSpec(data);
+        if (spec == null) {
+            Log.w(ControlCentreModule.TAG, "Rail catalog: no tile spec in " + (data == null ? null : data.getClass()));
+            return false;
+        }
+        List<List<String>> panels = new ArrayList<>(gridPreferences.railPanels());
+        if (catalogPanel >= panels.size()) return false;
+        List<String> ids = new ArrayList<>(panels.get(catalogPanel));
+        if (!ids.contains(spec)) ids.add(spec);
+        panels.set(catalogPanel, ids);
+        gridPreferences.saveRailPanels(panels);
+        if (catalogPanel < railPanels.size()) railPanels.get(catalogPanel).addTile(spec, railTiles());
+        Log.i(ControlCentreModule.TAG, "Rail catalog: added " + spec + " to extra panel " + catalogPanel);
+        return true;
+    }
+
+    /** The tile spec of a stock catalog entry (a tile view model or a tile preview). */
+    private String catalogSpec(Object data) {
+        if (data == null) return null;
+        if (api.tileViewModel.isInstance(data)) {
+            try {
+                return (String) api.spec.invoke(data);
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Try the generic accessors below.
+            }
+        }
+        if (data.getClass().getSimpleName().equals("MediaViewModel")) return SystemControls.MEDIA_SPEC;
+        for (String name : new String[]{"getSpec", "getTileSpec", "getKey", "getId"}) {
+            try {
+                java.lang.reflect.Method method = data.getClass().getMethod(name);
+                Object value = method.invoke(data);
+                if (value instanceof String text && !text.isEmpty()) return text;
+                if (value != null && !(value instanceof Number)) {
+                    // A TileSpec object: its own spec string.
+                    for (String inner : new String[]{"getSpec", "getTileSpec"}) {
+                        try {
+                            Object text = value.getClass().getMethod(inner).invoke(value);
+                            if (text instanceof String string && !string.isEmpty()) return string;
+                        } catch (ReflectiveOperationException ignored) {
+                            // Next accessor.
+                        }
+                    }
+                    String text = value.toString();
+                    if (!text.isEmpty() && !text.contains("@") && !text.contains("(")) return text;
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Next accessor.
+            }
+        }
+        for (String name : new String[]{"spec", "tileSpec"}) {
+            try {
+                Object value = ControlCentreModule.field(data.getClass(), name).get(data);
+                if (value instanceof String text && !text.isEmpty()) return text;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Next field.
+            }
+        }
+        return null;
+    }
+
     boolean addCatalogDevice(Object info) {
         try {
             NativePluginTile source = NativePluginTile.catalogDevice(api.pluginTiles, personal, model, info);
@@ -435,7 +558,8 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     }
 
     boolean wantsGridSwipe(MotionEvent event) {
-        return active && (grid.hasFolderTouch(event) || scroll.wantsPageSwipe(event));
+        return active && (railMounted && rail.ownsGesture(event)
+                || grid.hasFolderTouch(event) || scroll.wantsPageSwipe(event));
     }
 
     void setNativeHorizontalSwipe(boolean activeSwipe) {
@@ -579,6 +703,344 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         }
     }
 
+    /**
+     * Places the page rail in the gutter right of the grid, level with the grid's viewport. Only shown in
+     * portrait with more than one page, and not while the tile catalog is open.
+     */
+    private void updateRail(boolean adding, boolean horizontalSwipe, boolean editing, boolean locked) {
+        // The stock catalog opened from an extra panel keeps that panel behind it (the rail itself hides).
+        boolean catalogOverPanel = adding && catalogPanel >= 0;
+        boolean show = railEnabled && !landscape && (!adding || catalogOverPanel)
+                && scroll.isLaidOut() && scroll.getWidth() > 0;
+        if (!show) {
+            unmountRail();
+            return;
+        }
+        // The offset subtracts the pager's own horizontal page scroll; add it back for its resting bounds.
+        box.set(scroll.getScrollX(), scroll.getScrollY(), scroll.getScrollX() + scroll.getWidth(),
+                scroll.getScrollY() + scroll.viewportHeight());
+        root.offsetDescendantRectToMyCoords(scroll, box);
+        int width = dp(PageRail.widthDp());
+        int gutterCenter = (box.right + root.getWidth()) / 2;
+        int left = Math.max(0, Math.min(root.getWidth() - width, gutterCenter - dp(PageRail.restMarkDp())));
+        int top = box.top;
+        int height = Math.max(0, box.height());
+        scroll.setStackMode(true);
+        ensureRailMedia();
+        ensureRailPanels();
+        boolean listening = root.isShown() && tilePanel.isShown();
+        for (RailPanel panel : railPanels) {
+            panel.setViewportHeight(scroll.viewportHeight());
+            panel.sync(appearance, wideFolders, whiteWideTiles, stockTileNamesEnabled(), locked, editing, listening, null);
+        }
+        if (!railMounted) {
+            railParams.leftMargin = left;
+            railParams.topMargin = top;
+            railParams.height = height;
+            root.addView(rail, railParams);
+            railMounted = true;
+        } else if (railParams.leftMargin != left || railParams.topMargin != top || railParams.height != height) {
+            railParams.leftMargin = left;
+            railParams.topMargin = top;
+            railParams.height = height;
+            rail.setLayoutParams(railParams);
+        }
+        // Follow the grid through the stock opening and closing motion.
+        rail.setTranslationY(scroll.getTranslationY());
+        railSwipeHidden = horizontalSwipe || catalogOverPanel;
+        applyCloseFade();
+        scroll.setRailShown(true);
+        rail.invalidate();
+        stockEditingNow = editing;
+        updateStockAddButton();
+    }
+
+    private boolean railSwipeHidden, wasClosing;
+    private float closeFade = 1;
+    private android.animation.ValueAnimator closeAnimator;
+
+    /**
+     * The stock close (back gesture, swipe up) fades the main grid's rows itself, but not the rail or a rail
+     * panel shown instead of the grid; fade those out with it so they don't linger.
+     */
+    private void updateCloseFade(boolean closingNow) {
+        if (closingNow == wasClosing) return;
+        wasClosing = closingNow;
+        if (closeAnimator != null) closeAnimator.cancel();
+        if (!closingNow) {
+            closeFade = 1;
+            applyCloseFade();
+            return;
+        }
+        closeAnimator = android.animation.ValueAnimator.ofFloat(closeFade, 0);
+        closeAnimator.setDuration(140);
+        closeAnimator.addUpdateListener(animation -> {
+            closeFade = (float) animation.getAnimatedValue();
+            applyCloseFade();
+        });
+        closeAnimator.start();
+    }
+
+    private void applyCloseFade() {
+        rail.setAlpha(railSwipeHidden ? 0 : closeFade);
+        scroll.setAlpha(scroll.showsPanelView() ? closeFade : 1);
+    }
+
+    private boolean stockEditingNow;
+    private final java.util.List<View> hiddenStockAdd = new java.util.ArrayList<>();
+
+    /**
+     * The stock edit-mode "+" opens the stock catalog, which only fills the main panel. While a rail panel
+     * other than the main one is shown, hide it; those panels have their own "+ 타일 추가" button.
+     */
+    private void updateStockAddButton() {
+        // The stock "+" now adds to the extra panel on screen; only the media panel has nothing to add to.
+        boolean hide = railMounted && stockEditingNow
+                && scroll.panelKind(scroll.currentPanel()) == PageRail.Kind.MEDIA;
+        if (!hide) {
+            for (View view : hiddenStockAdd) {
+                view.setAlpha(1);
+                view.setEnabled(true);
+            }
+            hiddenStockAdd.clear();
+            return;
+        }
+        if (hiddenStockAdd.isEmpty()) findStockAddButtons(root, hiddenStockAdd);
+        for (View view : hiddenStockAdd) {
+            view.setAlpha(0);
+            view.setEnabled(false);
+        }
+    }
+
+    /** Small clickable stock views in the top left corner above the grid: the edit-mode "+" button. */
+    private void findStockAddButtons(View view, java.util.List<View> out) {
+        if (view == scroll || view == rail || view.getVisibility() != View.VISIBLE) return;
+        if (view.isClickable() && view.getWidth() > 0 && view.getWidth() < dp(120) && view.getHeight() < dp(90)) {
+            Rect bounds = new Rect(0, 0, view.getWidth(), view.getHeight());
+            root.offsetDescendantRectToMyCoords(view, bounds);
+            Rect grid = new Rect(0, 0, scroll.getWidth(), scroll.getHeight());
+            root.offsetDescendantRectToMyCoords(scroll, grid);
+            if (bounds.bottom <= grid.top + dp(8) && bounds.centerX() < root.getWidth() / 3) {
+                out.add(view);
+                String name;
+                try {
+                    name = view.getId() != View.NO_ID ? view.getResources().getResourceEntryName(view.getId()) : "";
+                } catch (RuntimeException missing) {
+                    name = "";
+                }
+                Log.i(ControlCentreModule.TAG, "Rail: hiding stock edit button " + view.getClass().getName() + " " + name);
+                return;
+            }
+        }
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) findStockAddButtons(group.getChildAt(i), out);
+        }
+    }
+
+    /** The page rail's actions: add or remove an independent extra panel. */
+    private final class RailHost implements PageRail.Host {
+        @Override public void onScrub(boolean active) { fadeHeader(active); }
+
+        @Override public boolean canAddPanel() { return railPanels.size() < PageRail.MAX_EXTRA_PANELS; }
+
+        @Override public int addPanel() {
+            if (!active || closed || !canAddPanel()) return -1;
+            RailPanel panel = createRailPanel(railPanels.size(), List.of());
+            saveRailPanels();
+            int index = scroll.panelOfView(panel);
+            // The new panel is measured in the next layout.
+            scroll.showPanelAfterLayout(index);
+            return index;
+        }
+
+        @Override public boolean removePanel(int index) {
+            if (!active || closed || railPanels.isEmpty()) return false;
+            View view = scroll.viewOfPanel(index);
+            int position = railPanels.indexOf(view);
+            if (position < 0) return false;
+            RailPanel removed = railPanels.remove(position);
+            scroll.removePanelView(removed);
+            removed.dispose();
+            // Later panels move up one place: their saved layouts move with them.
+            for (int i = position; i < railPanels.size(); i++) copyLayout(railLayout(i + 1), railLayout(i));
+            railLayout(railPanels.size()).edit().clear().apply();
+            saveRailPanels();
+            rebuildRailPanels();
+            return true;
+        }
+    }
+
+    private RailTilePool railTilePool;
+
+    /** Every stock quick tile a rail panel can show, also those the main panel does not have. */
+    private Map<String, NativeTile> railTiles() {
+        if (railTilePool == null) railTilePool = new RailTilePool(api.tileApi, other.getContext());
+        return railTilePool.tiles(stockTiles());
+    }
+
+    private final List<View> fadedHeader = new ArrayList<>();
+    private final Map<View, Float> headerAlpha = new java.util.HashMap<>();
+
+    /**
+     * While the rail is scrubbed the stock header above the tiles (edit and settings buttons, carrier and
+     * status icons) fades out, and fades back in when the finger lifts.
+     */
+    private void fadeHeader(boolean hide) {
+        if (hide) {
+            fadedHeader.clear();
+            Rect grid = new Rect(0, 0, scroll.getWidth(), scroll.getHeight());
+            root.offsetDescendantRectToMyCoords(scroll, grid);
+            collectHeader(root, grid.top, fadedHeader);
+            for (View view : fadedHeader) {
+                headerAlpha.putIfAbsent(view, view.getAlpha());
+                view.animate().cancel();
+                view.animate().alpha(0).setDuration(180).start();
+            }
+        } else {
+            for (View view : fadedHeader) {
+                Float alpha = headerAlpha.remove(view);
+                view.animate().cancel();
+                view.animate().alpha(alpha != null ? alpha : 1).setDuration(220).start();
+            }
+            fadedHeader.clear();
+        }
+    }
+
+    /** Views that lie wholly above {@code top}: whole containers when they can, else their children. */
+    private void collectHeader(View view, int top, List<View> out) {
+        if (view == scroll || view == rail || view.getVisibility() != View.VISIBLE || view.getHeight() == 0) return;
+        Rect bounds = new Rect(0, 0, view.getWidth(), view.getHeight());
+        if (view != root) root.offsetDescendantRectToMyCoords(view, bounds);
+        if (view != root && bounds.bottom <= top + dp(2)) {
+            out.add(view);
+            return;
+        }
+        if (bounds.top >= top) return;
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) collectHeader(group.getChildAt(i), top, out);
+        }
+    }
+
+    private static void copyLayout(SharedPreferences from, SharedPreferences to) {
+        SharedPreferences.Editor editor = to.edit().clear();
+        for (var entry : from.getAll().entrySet()) {
+            Object value = entry.getValue();
+            String key = entry.getKey();
+            if (value instanceof String text) editor.putString(key, text);
+            else if (value instanceof Integer number) editor.putInt(key, number);
+            else if (value instanceof Long number) editor.putLong(key, number);
+            else if (value instanceof Float number) editor.putFloat(key, number);
+            else if (value instanceof Boolean flag) editor.putBoolean(key, flag);
+            else if (value instanceof java.util.Set<?> set) {
+                java.util.Set<String> strings = new java.util.HashSet<>();
+                for (Object item : set) strings.add(String.valueOf(item));
+                editor.putStringSet(key, strings);
+            }
+        }
+        editor.commit();
+    }
+
+    /** Recreates the extra panels from what is saved, so each one reads its layout under its new place. */
+    private void rebuildRailPanels() {
+        for (RailPanel panel : railPanels) {
+            scroll.removePanelView(panel);
+            panel.dispose();
+        }
+        railPanels.clear();
+        railPanelsLoaded = false;
+        ensureRailPanels();
+    }
+
+    /** Tiles of the main panel that are stock quick tiles, in stock order. */
+    private Map<String, NativeTile> stockTiles() {
+        Map<String, NativeTile> result = new LinkedHashMap<>();
+        for (var entry : entries.entrySet()) {
+            if (entry.getValue().source() instanceof NativeTile tile) result.put(entry.getKey(), tile);
+        }
+        return result;
+    }
+
+    private SharedPreferences railLayout(int index) {
+        return storage.getSharedPreferences("immo.controlcentre.systemui.panel" + index, Context.MODE_PRIVATE);
+    }
+
+    private RailPanel createRailPanel(int index, List<String> ids) {
+        RailPanel panel = new RailPanel(root.getContext(), railLayout(index), ids, saved -> saveRailPanels(),
+                () -> new NativeWidgets.Media(api.widgets, api.tileApi, stub, other.getContext()),
+                api.resize, this::isLockScreenShowing, this::requestUnlock, api.controller.getClassLoader(), root);
+        railPanels.add(panel);
+        scroll.addPanelView(panel);
+        panel.refresh(railTiles());
+        return panel;
+    }
+
+    private void ensureRailPanels() {
+        if (railPanelsLoaded) return;
+        railPanelsLoaded = true;
+        List<List<String>> saved = gridPreferences.railPanels();
+        for (int i = 0; i < saved.size(); i++) createRailPanel(i, saved.get(i));
+    }
+
+    private void saveRailPanels() {
+        List<List<String>> panels = new ArrayList<>();
+        for (RailPanel panel : railPanels) panels.add(panel.ids());
+        gridPreferences.saveRailPanels(panels);
+    }
+
+    private void releaseRailPanels() {
+        for (RailPanel panel : railPanels) {
+            scroll.removePanelView(panel);
+            panel.dispose();
+        }
+        railPanels.clear();
+        railPanelsLoaded = false;
+        if (railTilePool != null) railTilePool.release();
+    }
+
+    private void ensureRailMedia() {
+        if (railMedia != null || railMediaFailed) return;
+        // The expanded player like the stock full-screen one; the stock large player if media sessions fail.
+        try {
+            // The stock expanded page inflated on its own has none of the stock dialog's set-up (glass,
+            // button sizes, session binding), so it looked opaque and empty; the drawn copy matches the stock
+            // expanded player more closely.
+            RailExpandedPlayer expanded = new RailExpandedPlayer(other.getContext());
+            railMedia = new RailMediaPanel(root.getContext(), expanded, () -> scroll.viewportHeight());
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(ControlCentreModule.TAG, "Rail media: expanded player unavailable", error);
+            NativeWidgets.StandalonePlayer player = NativeWidgets.StandalonePlayer.create(
+                    api.widgets, stub, other.getContext());
+            if (player == null) {
+                railMediaFailed = true;
+                return;
+            }
+            railMedia = new RailMediaPanel(root.getContext(), player, () -> scroll.rowsHeight(player.rows));
+        }
+        scroll.setMediaPage(railMedia);
+        Log.i(ControlCentreModule.TAG, "Page rail media panel created");
+    }
+
+    private void releaseRailMedia() {
+        if (railMedia == null) return;
+        scroll.setMediaPage(null);
+        railMedia.release();
+        railMedia = null;
+    }
+
+    private void unmountRail() {
+        stockEditingNow = false;
+        if (!fadedHeader.isEmpty()) fadeHeader(false);
+        scroll.setAlpha(1);
+        scroll.setRailShown(false);
+        scroll.setStackMode(false);
+        releaseRailMedia();
+        releaseRailPanels();
+        if (!railMounted) return;
+        railMounted = false;
+        root.removeView(rail);
+        updateStockAddButton();
+    }
+
     private int hideStock(View stock, int original) {
         int visibility = stock.getVisibility();
         if (visibility == View.VISIBLE) stock.setVisibility(View.INVISIBLE);
@@ -594,6 +1056,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         swipeBound = false;
         nativeHorizontalSwipe = false;
         tilePanel.removeView(scroll);
+        unmountRail();
         tilePanel.setClipChildren(originalClipChildren);
         tilePanel.setClipToPadding(originalClipPadding);
         personal.setImportantForAccessibility(originalPersonalAccessibility);
@@ -644,6 +1107,10 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         entries.values().forEach(entry -> previous.add(entry.source()));
         if (!sources.equals(previous)) grid.submit(sources);
         entries = next;
+        if (!railPanels.isEmpty()) {
+            Map<String, NativeTile> stock = railTiles();
+            for (RailPanel panel : railPanels) panel.refresh(stock);
+        }
     }
 
     private void readEntries(Object state, Map<String, Entry> result) throws ReflectiveOperationException {

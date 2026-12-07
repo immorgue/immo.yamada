@@ -100,4 +100,14 @@
     <string name="shortcut_background_opacity">Background opacity · %1$d%%</string>
     <string name="shortcut_active_material">Active tile material on logo</string>
     <string name="module_master_switch">Yamada tweaks</string>
+    <string name="grid_page_rail">Panel rail</string>
+    <string name="grid_page_rail_help">Vertical rail at the right edge: main panel, media player, then up to 4 extra panels added with the rail\'s \"+\" (long-press). Long-press an extra panel\'s mark to delete it. Slide along the rail to switch panels</string>
+    <string name="grid_page_rail_icon_main">Main panel mark</string>
+    <string name="grid_page_rail_icon_panel">Extra panel %1$d mark</string>
+    <string name="grid_page_rail_icon_heart">Heart</string>
+    <string name="grid_page_rail_icon_music">Music</string>
+    <string name="grid_page_rail_icon_signal">Connections</string>
+    <string name="grid_page_rail_icon_star">Star</string>
+    <string name="grid_page_rail_icon_home">Home</string>
+    <string name="grid_page_rail_icon_dot">Dot</string>
 </resources>
