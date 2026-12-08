@@ -66,6 +66,8 @@ final class TileGrid extends ViewGroup {
     private final BooleanSupplier isDeviceLocked;
     private final Runnable requestUnlock;
     private boolean locked;
+    /** Option: tiles act on the lock screen without asking to unlock first. */
+    private boolean lockScreenActions;
     private final ResizeSpring.Api springApi;
     private final NativeReflow reflow;
     private final Object itemAnimator;
@@ -325,7 +327,8 @@ final class TileGrid extends ViewGroup {
             TileView view = views.get(i);
             sizes.add(savedSize(view.source));
             positions.add(preferences.position(view.source.id()));
-            if (view.source instanceof NativeWidgets.Media || view.source instanceof NativeWidgets.Slider) {
+            if (view.source instanceof NativeWidgets.Media || view.source instanceof NativeWidgets.Slider
+                    || view.source instanceof NativeWidgets.SliderCard) {
                 controls.add(i);
             }
         }
@@ -387,11 +390,24 @@ final class TileGrid extends ViewGroup {
         if (this.locked == locked) return;
         this.locked = locked;
         cancelPendingInputEvents();
-        if (locked) {
+        if (locked && !lockScreenActions) {
             closeFolder();
             cancelGesture();
         }
         for (TileView view : views) view.updateAccessibility();
+    }
+
+    void setLockScreenActions(boolean enabled) {
+        if (lockScreenActions == enabled) return;
+        lockScreenActions = enabled;
+        cancelPendingInputEvents();
+        if (!enabled && locked) closeFolder();
+        for (TileView view : views) view.updateAccessibility();
+    }
+
+    /** True when the lock screen keeps {@code source} from acting (the stock unlock screen is asked for instead). */
+    boolean keyguardBlocks(TileSource source) {
+        return isDeviceLocked.getAsBoolean() && !lockScreenActions && !source.nativeTouchOnKeyguard();
     }
 
     boolean hasTiles() {
@@ -467,9 +483,14 @@ final class TileGrid extends ViewGroup {
     }
 
     void refreshPluginHosts(boolean mounted, boolean stockEditing) {
+        refreshPluginHosts(mounted, stockEditing, true);
+    }
+
+    /** {@code onScreen}: this grid's panel is the one shown, so its plug-in cards decide the plug-ins' sizes. */
+    void refreshPluginHosts(boolean mounted, boolean stockEditing, boolean onScreen) {
         for (TileView view : views) {
             if (view.source instanceof NativePluginTile plugin) {
-                plugin.refresh(view.nativeView, mounted, stockEditing);
+                plugin.refresh(view.nativeView, mounted, stockEditing, onScreen);
             }
         }
     }
@@ -1270,7 +1291,7 @@ final class TileGrid extends ViewGroup {
     }
 
     private void showFolder(TileView folder) {
-        if (locked || isDeviceLocked.getAsBoolean()) return;
+        if ((locked || isDeviceLocked.getAsBoolean()) && !lockScreenActions) return;
         closeFolder();
         List<TileView> members = folderMembers(folder.source.id());
         if (members.size() < 2) return;
@@ -2630,6 +2651,15 @@ final class TileGrid extends ViewGroup {
         private float downX, downY;
         private long downTime = -1;
         private boolean paging, catalogOpen, shadeSwipe, editorGestureLocked, nativeGesture;
+
+        /** An extra rail panel's own pager: sideways slides page even when they start on a stock tile. */
+        private boolean pagesOverTiles;
+        /** This rail panel's slide was kept from the parents (requestDisallowInterceptTouchEvent) in this gesture. */
+        private boolean slideClaimed;
+        /** The cancel sent to the tiles when a slide starts: not this pager's own end of the slide. */
+        private boolean cancellingChildren;
+
+        void setPagesOverTiles(boolean pages) { pagesOverTiles = pages; }
         private int viewportHeight;
         private boolean draggableControl, controlGestureLocked;
         // A horizontal slide that starts on the ringer selector belongs to the selector alone: it must
@@ -2908,6 +2938,17 @@ final class TileGrid extends ViewGroup {
         }
 
         private int panelAfterLayout = -1;
+        private View panelViewAfterLayout;
+
+        /**
+         * Shows the panel of {@code view} once the next layout is done. Its index is looked up only then: the
+         * main grid's page count (which comes before the extra panels) can change meanwhile, as when the stock
+         * catalog closes in edit mode, and an index taken earlier would show the panel next to it.
+         */
+        void showViewAfterLayout(View view) {
+            panelViewAfterLayout = view;
+            requestLayout();
+        }
 
         /** Shows {@code panel} once the next layout has made it (a panel that was just added). */
         void showPanelAfterLayout(int panel) {
@@ -3083,6 +3124,16 @@ final class TileGrid extends ViewGroup {
                 panelAfterLayout = -1;
                 post(() -> showPanel(panel));
             }
+            if (panelViewAfterLayout != null) {
+                View view = panelViewAfterLayout;
+                panelViewAfterLayout = null;
+                post(() -> {
+                    int panel = panelOfView(view);
+                    RailPanel.trace("Rail: show panel view again at " + panel + " (pages " + pageCount()
+                            + ", showing " + currentPanel() + ")");
+                    if (panel >= 0) showPanel(panel);
+                });
+            }
             if (laidOutPageStep != grid.pageStep || page >= grid.pageCount) {
                 laidOutPageStep = grid.pageStep;
                 showPage(Math.min(page, grid.pageCount - 1), false);
@@ -3121,6 +3172,7 @@ final class TileGrid extends ViewGroup {
                 downX = event.getRawX();
                 downY = event.getRawY();
                 downTime = event.getDownTime();
+                slideClaimed = false;
                 startScroll = getScrollX();
                 paging = false;
                 nativeGesture = false;
@@ -3128,12 +3180,12 @@ final class TileGrid extends ViewGroup {
                 controlGestureLocked = false;
                 TileView tile = grid().at(event.getX() + getScrollX(), event.getY());
                 draggableControl = !grid.editing && tile != null
-                        && (!grid.isDeviceLocked.getAsBoolean() || tile.source.nativeTouchOnKeyguard())
-                        && (tile.source instanceof NativeWidgets.Slider
+                        && !grid.keyguardBlocks(tile.source)
+                        && (tile.source instanceof NativeWidgets.Slider || tile.source instanceof NativeWidgets.SliderCard
                         || tile.source instanceof NativeWidgets.Media && tile.cell.span().rows() > 1);
                 endRingerSlide();
                 if (!grid.editing && tile != null && tile.nativeView != null
-                        && (!grid.isDeviceLocked.getAsBoolean() || tile.source.nativeTouchOnKeyguard())
+                        && !grid.keyguardBlocks(tile.source)
                         && tile.source instanceof NativeTile ringer && ringer.isThreeStageView(tile.nativeView)) {
                     ringerSource = ringer;
                     ringerAnchor = tile.nativeView;
@@ -3152,6 +3204,38 @@ final class TileGrid extends ViewGroup {
             if (ringerSource != null && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
                 // Interception callbacks may be skipped after the selector locks the gesture.
                 wantsPageSwipe(event);
+            }
+            if (pagesOverTiles && !slideClaimed && !editorGestureLocked && ringerSource == null
+                    && (paging || startsPageSlide(event)) && getParent() != null) {
+                // On a tile the stock tile itself keeps the parents off the slide; on an empty spot nothing does,
+                // and a parent took the slide. Keep the parents off it here.
+                slideClaimed = true;
+                getParent().requestDisallowInterceptTouchEvent(true);
+                RailPanel.trace("Rail: extra panel claims the sideways slide on page " + page);
+            }
+            if (pagesOverTiles && !paging && !editorGestureLocked && !controlGestureLocked && ringerSource == null
+                    && event.getActionMasked() == MotionEvent.ACTION_MOVE && wantsPageSwipe(event)) {
+                if (!slideClaimed && getParent() != null) {
+                    slideClaimed = true;
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                // A stock tile under the finger asks its parents not to intercept, so onInterceptTouchEvent never
+                // sees the slide outside edit mode. Take the sideways slide here: the tile gets a cancel, and the
+                // rest of the gesture comes to onTouchEvent.
+                paging = true;
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                // With no tile under the finger (an empty spot) the cancel comes back to this pager's own
+                // onTouchEvent, which ended the slide at once: every move snapped back to the page it started on.
+                cancellingChildren = true;
+                try {
+                    super.dispatchTouchEvent(cancel);
+                } finally {
+                    cancellingChildren = false;
+                }
+                cancel.recycle();
+                movePage(event);
+                return true;
             }
             boolean handled = super.dispatchTouchEvent(event);
             if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
@@ -3174,6 +3258,20 @@ final class TileGrid extends ViewGroup {
         private void setEditorGestureLocked(boolean lock) {
             editorGestureLocked = lock;
             if (!paging && getParent() != null) getParent().requestDisallowInterceptTouchEvent(lock);
+        }
+
+        /**
+         * A sideways slide that can turn this panel's page has begun (not yet past the slop). On an empty spot no
+         * stock tile keeps the parents off it, and the stock shade pager takes sideways slides at its own, shorter
+         * slop: a rail panel claims the slide from the start, either way.
+         */
+        boolean startsPageSlide(MotionEvent event) {
+            if (catalogOpen || downTime != event.getDownTime() || nativeGesture) return false;
+            if (paging) return true;
+            if (event.getActionMasked() != MotionEvent.ACTION_MOVE || event.getPointerCount() != 1) return false;
+            float x = event.getRawX() - downX, y = event.getRawY() - downY;
+            if (Math.abs(x) < slop / 3f || Math.abs(x) < Math.abs(y)) return false;
+            return x < 0 ? page + 1 < grid().pageCount : page > 0;
         }
 
         boolean wantsPageSwipe(MotionEvent event) {
@@ -3231,6 +3329,7 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
+            if (cancellingChildren) return true;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE -> {
                     if (!paging && !editorGestureLocked && !controlGestureLocked && ringerSource == null
@@ -3602,17 +3701,20 @@ final class TileGrid extends ViewGroup {
             verticalContent.addView(removeHandle, new FrameLayout.LayoutParams(-1, -1));
             setFocusable(true);
             setOnClickListener(v -> {
-                if (isDeviceLocked.getAsBoolean()) {
-                    if (!source.nativeTouchOnKeyguard()) requestUnlock.run();
+                if (keyguardBlocks(source)) {
+                    requestUnlock.run();
+                } else if (isDeviceLocked.getAsBoolean() && source.nativeTouchOnKeyguard()) {
+                    // Native-touch widgets (brightness) handle the lock screen themselves.
                 } else if (!editing && state != null && state.state() != 0) {
                     source.click(nativeView != null && source instanceof NativeTile ? nativeView : v);
                 }
             });
             setOnLongClickListener(v -> {
-                if (isDeviceLocked.getAsBoolean()) {
-                    if (!source.nativeTouchOnKeyguard()) requestUnlock.run();
+                if (keyguardBlocks(source)) {
+                    requestUnlock.run();
                     return true;
                 }
+                if (isDeviceLocked.getAsBoolean() && source.nativeTouchOnKeyguard()) return true;
                 if (editing || state == null || !state.longClick()) return false;
                 source.longClick(nativeView != null && source instanceof NativeTile ? nativeView : v);
                 return true;
@@ -3857,7 +3959,7 @@ final class TileGrid extends ViewGroup {
         }
 
         void updateAccessibility() {
-            boolean restricted = locked && !source.nativeTouchOnKeyguard();
+            boolean restricted = locked && !lockScreenActions && !source.nativeTouchOnKeyguard();
             boolean wrapped = !editing && !restricted && usesNativeTouch();
             setImportantForAccessibility(wrapped ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_YES);
             pageContent.setImportantForAccessibility(restricted ? IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -3867,7 +3969,7 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-            return isDeviceLocked.getAsBoolean() && !source.nativeTouchOnKeyguard()
+            return keyguardBlocks(source)
                     || !usesNativeTouch() || super.onInterceptTouchEvent(event);
         }
 
@@ -3984,6 +4086,8 @@ final class TileGrid extends ViewGroup {
                 applyCompactIconScale(rendererContent[0], renderers[0]);
             } else if (source instanceof NativeWidgets.Media media && nativeView != null) {
                 corner = media.cornerRadius(nativeView, requested, corner);
+            } else if (source instanceof NativeWidgets.SliderCard card && nativeView != null) {
+                card.setRadius(nativeView, requested, false);
             } else if (source instanceof NativeWidgets.Slider slider && nativeView != null) {
                 float fraction = appearance.radiusFraction(current);
                 slider.setRadius(nativeView, requested, current.equals(TileLayout.Span.TALL)
@@ -4000,7 +4104,7 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (!isDeviceLocked.getAsBoolean() && !editing && state != null && state.secondary()
+            if (!keyguardBlocks(source) && !editing && state != null && state.secondary()
                     && cell.span().equals(TileLayout.Span.WIDE)
                     && event.getActionMasked() == MotionEvent.ACTION_UP
                     && event.getX() >= getWidth() * .52f && isPressed()) {
