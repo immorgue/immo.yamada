@@ -195,7 +195,7 @@ final class PageRail extends View {
                 float first = firstMark(current.size());
                 // Only a touch near the marks belongs to the rail; the rest of the strip stays stock, and the
                 // part of the strip over the grid's right edge stays with the tiles.
-                if (event.getX() < (restMarkDp() - 13) * density) return false;
+                if (event.getX() < (restMarkDp() - TOUCH_SHIFT_DP * scrub - 13) * density) return false;
                 if (event.getY() < first - step() * .7f
                         || event.getY() > first + step() * (current.size() - .3f)) return false;
                 tracking = true;
@@ -205,9 +205,7 @@ final class PageRail extends View {
                 trackedItem = -1;
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 scrubbedPanel = pager.currentPanel();
-                pager.beginStack();
                 animateScrub(1);
-                host.onScrub(true);
                 follow(event.getY(), current);
                 postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
                 return true;
@@ -220,17 +218,27 @@ final class PageRail extends View {
                     removeCallbacks(longPress);
                     pendingDelete = -1;
                     pendingAdd = false;
+                    pager.beginStack();
+                    host.onScrub(true);
+                    trackedItem = -1;
                 }
-                follow(event.getY(), items);
+                follow(movedAway ? event.getY() : downY, items);
                 return true;
             }
             case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 boolean wasTracking = tracking;
                 removeCallbacks(longPress);
                 if (wasTracking) {
-                    pager.endStack(scrubbedPanel);
+                    if (movedAway) {
+                        pager.endStack(scrubbedPanel);
+                        host.onScrub(false);
+                    } else if (event.getActionMasked() == MotionEvent.ACTION_UP
+                            && pendingDelete < 0 && !pendingAdd && trackedItem >= 0) {
+                        Item item = items.get(trackedItem);
+                        if (item.kind() == Kind.ADD) addPanel();
+                        else if (item.panel() >= 0) pager.tapPanel(item.panel());
+                    }
                     animateScrub(0);
-                    host.onScrub(false);
                 }
                 if (pendingDelete >= 0) {
                     int panel = pendingDelete;
@@ -242,8 +250,7 @@ final class PageRail extends View {
                     }
                 } else if (pendingAdd) {
                     pendingAdd = false;
-                    // "+" adds only after a long press; passing over it while scrolling does nothing.
-                    if (event.getActionMasked() == MotionEvent.ACTION_UP) release(new Item(Kind.ADD, -1, -1));
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP) addPanel();
                 }
                 tracking = false;
                 fingerY = -1;
@@ -270,8 +277,8 @@ final class PageRail extends View {
             pendingDelete = -1;
             pendingAdd = false;
             Item item = current.get(index);
-            // The stack follows the finger; "+" acts when the finger lifts on it.
-            if (item.panel() >= 0) {
+            // Passing over "+" while scrubbing does not add a page.
+            if (movedAway && item.panel() >= 0) {
                 scrubbedPanel = item.panel();
                 pager.scrubToPanel(item.panel());
             }
@@ -280,11 +287,9 @@ final class PageRail extends View {
         invalidate();
     }
 
-    private void release(Item item) {
-        if (item.kind() == Kind.ADD) {
-            performHapticFeedback(host.addPanel() >= 0
-                    ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.REJECT);
-        }
+    private void addPanel() {
+        performHapticFeedback(host.addPanel() >= 0
+                ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.REJECT);
     }
 
     /** Extra panel marked for removal by a long press: lifting the finger on it removes it. */
@@ -363,10 +368,10 @@ final class PageRail extends View {
             boolean armed = item.panel() >= 0 && item.panel() == pendingDelete
                     || item.kind() == Kind.ADD && pendingAdd;
             if (armed) {
-                // An armed mark (red delete, blue add) has the same size and place whichever it is: that of the
-                // fully active mark.
-                x = markX - (TOUCH_SHIFT_DP + WAVE_DP) * density * strength;
+                // Same size as the fully active, touch-enlarged mark (ONextBox rail touch growth).
                 size = (6.5f + 1.5f + (TOUCH_GROWTH_DP + ACTIVE_GROWTH_DP) * strength) * density;
+                // Keep the confirmation visible to the left of the finger and inside the rail view.
+                x = Math.max(size * 1.05f + density, markX - (TOUCH_SHIFT_DP + WAVE_DP) * density * strength);
             }
             if (item.panel() >= 0 && item.panel() == pendingDelete) {
                 // Marked for removal: a red disc with a cross; lifting the finger here removes the panel.

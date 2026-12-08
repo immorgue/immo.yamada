@@ -5,8 +5,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
+import android.graphics.BlendMode;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -20,6 +22,7 @@ import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -30,6 +33,8 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 /**
  * The page rail's media panel: an expanded player like the stock full-screen one (large artwork, title and
@@ -42,6 +47,7 @@ final class RailExpandedPlayer extends View {
 
     private final MediaSessionManager sessions;
     private final AudioManager audio;
+    private final Function<CharSequence, Bitmap> tileArtwork;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final float dp;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -54,6 +60,10 @@ final class RailExpandedPlayer extends View {
 
     private MediaController controller;
     private Bitmap artwork;
+    private Bitmap sessionArtwork;
+    private Bitmap uriArtwork;
+    private Uri artworkUri;
+    private int artworkRequest;
     private BitmapShader artShader;
     private CharSequence songTitle, songArtist;
     private Drawable leftAction, rightAction;
@@ -82,8 +92,9 @@ final class RailExpandedPlayer extends View {
         tick();
     };
 
-    RailExpandedPlayer(Context context) {
+    RailExpandedPlayer(Context context, Function<CharSequence, Bitmap> tileArtwork) {
         super(context);
+        this.tileArtwork = tileArtwork;
         dp = getResources().getDisplayMetrics().density;
         sessions = context.getSystemService(MediaSessionManager.class);
         audio = context.getSystemService(AudioManager.class);
@@ -216,15 +227,62 @@ final class RailExpandedPlayer extends View {
             songTitle = null;
             songArtist = null;
         }
-        if (bitmap != sourceArtwork) {
-            sourceArtwork = bitmap;
-            artwork = bitmap != null ? withoutBars(bitmap) : null;
-            artShader = artwork != null ? new BitmapShader(artwork, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) : null;
-        }
+        sessionArtwork = bitmap;
+        requestArtwork(bitmap == null ? artworkUri(metadata) : null);
+        refreshArtwork();
         invalidate();
     }
 
-    /** The app's own buttons (like, repeat, shuffle…) go left and right of the transport buttons. */
+    private void refreshArtwork() {
+        Bitmap bitmap = sessionArtwork;
+        if (bitmap == null) bitmap = uriArtwork;
+        if (bitmap == null && controller != null) bitmap = tileArtwork.apply(songTitle);
+        if (bitmap == sourceArtwork) return;
+        sourceArtwork = bitmap;
+        artwork = bitmap != null ? withoutBars(bitmap) : null;
+        artShader = artwork != null ? new BitmapShader(artwork, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) : null;
+    }
+
+    static Uri artworkUri(MediaMetadata metadata) {
+        if (metadata == null) return null;
+        for (String key : List.of(MediaMetadata.METADATA_KEY_ART_URI,
+                MediaMetadata.METADATA_KEY_ALBUM_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)) {
+            String value = metadata.getString(key);
+            if (TextUtils.isEmpty(value)) continue;
+            Uri uri = Uri.parse(value);
+            if ("content".equals(uri.getScheme())) return uri;
+        }
+        return null;
+    }
+
+    private void requestArtwork(Uri uri) {
+        if (java.util.Objects.equals(artworkUri, uri)) return;
+        artworkUri = uri;
+        uriArtwork = null;
+        int request = ++artworkRequest;
+        if (uri == null) return;
+        var resolver = getContext().getContentResolver();
+        CompletableFuture.supplyAsync(() -> decodeArtwork(resolver, uri)).thenAccept(result -> handler.post(() -> {
+            if (request != artworkRequest || !listening) return;
+            uriArtwork = result;
+            refreshArtwork();
+            invalidate();
+        }));
+    }
+
+    static Bitmap decodeArtwork(android.content.ContentResolver resolver, Uri uri) {
+        try {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri),
+                    (decoder, info, source) -> {
+                        int edge = Math.max(info.getSize().getWidth(), info.getSize().getHeight());
+                        if (edge > 1080) decoder.setTargetSampleSize((edge + 1079) / 1080);
+                        decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    });
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
     private Bitmap sourceArtwork;
 
     /**
@@ -319,6 +377,7 @@ final class RailExpandedPlayer extends View {
     private void tick() {
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(repick);
+        if (sessionArtwork == null) refreshArtwork();
         invalidate();
         if (listening && playing() && isShown()) handler.postDelayed(ticker, TICK_MS);
         else if (listening && isShown()) handler.postDelayed(repick, 1500);
@@ -353,7 +412,7 @@ final class RailExpandedPlayer extends View {
     @Override protected void onDraw(Canvas canvas) {
         int width = getWidth(), height = getHeight();
         if (width == 0 || height == 0) return;
-        float radius = 34 * dp;
+        float radius = 28 * dp;
         float cardHeight = Math.min(height, preferredHeight(width));
         float top = (height - cardHeight) / 2;
         card.set(0, top, width, top + cardHeight);
@@ -362,14 +421,14 @@ final class RailExpandedPlayer extends View {
         // Positions are fractions of the card width, as measured on the stock expanded player.
         u = cardHeight / CARD_RATIO;
         // The picture runs a little past the title and fades out into the glass, like the stock player's.
-        float artSize = u * 1.08f;
+        float artSize = u * 1.14f;
         v = dp * Math.max(.7f, Math.min(1.15f, u / (330 * dp)));
         art.set(0, top, width, top + artSize);
 
         // The card: translucent glass with a thin edge.
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0x80303034);
+        paint.setColor(0xa424272e);
         canvas.drawRoundRect(card, radius, radius, paint);
 
         canvas.save();
@@ -382,34 +441,20 @@ final class RailExpandedPlayer extends View {
             matrix.postTranslate(art.centerX() - artwork.getWidth() * scale / 2,
                     art.centerY() - artwork.getHeight() * scale / 2);
             artShader.setLocalMatrix(matrix);
-            // Fade the picture itself out (an alpha mask, no opaque colour on top), so it melts into the
-            // translucent card instead of ending in a dark band.
-            int layer = canvas.saveLayer(art, null);
+            paint.setColor(Color.WHITE);
             paint.setShader(artShader);
+            int layer = canvas.saveLayer(art, null);
             canvas.drawRect(art, paint);
-            float fadeTop = art.top + art.height() * .5f;
-            // A light shade under the title keeps it readable on bright pictures.
-            paint.setShader(new LinearGradient(0, fadeTop, 0, art.bottom, 0x00000000, 0x55000000, Shader.TileMode.CLAMP));
-            canvas.drawRect(art.left, fadeTop, art.right, art.bottom, paint);
-            paint.setShader(new LinearGradient(0, fadeTop, 0, art.bottom, 0xff000000, 0x00000000, Shader.TileMode.CLAMP));
-            paint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN));
-            canvas.drawRect(art.left, fadeTop, art.right, art.bottom + 1, paint);
-            paint.setXfermode(null);
+            paint.setShader(new LinearGradient(0, art.top, 0, art.bottom,
+                    new int[]{Color.WHITE, Color.WHITE, 0x90ffffff, Color.TRANSPARENT},
+                    new float[]{0f, .43f, .72f, 1f}, Shader.TileMode.CLAMP));
+            paint.setBlendMode(BlendMode.DST_IN);
+            canvas.drawRect(art, paint);
+            paint.setBlendMode(null);
             paint.setShader(null);
             canvas.restoreToCount(layer);
         } else {
-            float inset = artSize * 0.3f;
-            rect.set(art.left + inset, art.top + inset, art.right - inset, art.bottom - inset);
-            android.graphics.drawable.Drawable cover = stockCover();
-            if (cover != null) {
-                // The stock media tile's own "nothing playing" cover (its rounded square and double note).
-                cover.setBounds(Math.round(rect.left), Math.round(rect.top), Math.round(rect.right), Math.round(rect.bottom));
-                cover.draw(canvas);
-            } else {
-                paint.setColor(0x1affffff);
-                canvas.drawRoundRect(rect, 24 * dp, 24 * dp, paint);
-                drawNote(canvas, rect.centerX(), rect.centerY(), rect.width() * 0.32f);
-            }
+            drawArtworkPlaceholder(canvas, art.centerX(), top + .40f * u, .20f * u);
         }
         drawAppBadge(canvas);
         canvas.restore();
@@ -641,31 +686,17 @@ final class RailExpandedPlayer extends View {
         canvas.drawPath(path, paint);
     }
 
-    private android.graphics.drawable.Drawable stockCover;
-    private boolean stockCoverLooked;
-
-    /** SystemUI's default media cover (ic_oplus_media_panel_cover_default), as on the stock media tile, or null. */
-    private android.graphics.drawable.Drawable stockCover() {
-        if (stockCoverLooked) return stockCover;
-        stockCoverLooked = true;
-        try {
-            int id = getResources().getIdentifier("ic_oplus_media_panel_cover_default", "drawable", "com.android.systemui");
-            if (id != 0) stockCover = getContext().getDrawable(id);
-        } catch (RuntimeException unavailable) {
-            stockCover = null;
+    private void drawArtworkPlaceholder(Canvas canvas, float x, float y, float radius) {
+        paint.setColor(0x16ffffff);
+        canvas.drawCircle(x, y, radius, paint);
+        paint.setColor(0x99ffffff);
+        float barWidth = radius * .10f;
+        for (int i = -2; i <= 2; i++) {
+            float center = x + i * radius * .22f;
+            float halfHeight = radius * (.39f - .105f * Math.abs(i));
+            rect.set(center - barWidth / 2f, y - halfHeight, center + barWidth / 2f, y + halfHeight);
+            canvas.drawRoundRect(rect, barWidth / 2f, barWidth / 2f, paint);
         }
-        ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
-                "Rail media: stock default cover " + (stockCover != null ? "found" : "missing, drawing own note"), null);
-        return stockCover;
-    }
-
-    private void drawNote(Canvas canvas, float x, float y, float s) {
-        paint.setColor(0x80ffffff);
-        canvas.drawCircle(x - s * 0.45f, y + s * 0.6f, s * 0.32f, paint);
-        rect.set(x - s * 0.2f, y - s * 0.9f, x - s * 0.08f, y + s * 0.6f);
-        canvas.drawRect(rect, paint);
-        rect.set(x - s * 0.2f, y - s * 0.9f, x + s * 0.55f, y - s * 0.62f);
-        canvas.drawRect(rect, paint);
     }
 
     private static String time(long millis) {

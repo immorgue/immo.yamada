@@ -99,6 +99,14 @@ final class RailPanel extends FrameLayout {
      */
     void setTouchable(boolean touchable) { this.touchable = touchable; }
 
+    void mirrorVerticalRows(List<PanelAnimation.RowPose> rows, float cascade) {
+        grid.mirrorVerticalRows(rows, cascade);
+    }
+
+    void settleVerticalRows() {
+        grid.settleVerticalRows();
+    }
+
     /**
      * True when a sideways slide on this panel turns its pages. The stock shade pager above (notifications and
      * control centre side by side) asks this before taking a sideways slide for itself, as it does for the main
