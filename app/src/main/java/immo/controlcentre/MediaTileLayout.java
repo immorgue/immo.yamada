@@ -98,6 +98,15 @@ final class MediaTileLayout extends FrameLayout {
         if (fade) title.setFadingEdgeLength(dp(12));
     }
 
+    android.graphics.Bitmap artworkFor(CharSequence track) {
+        if (TextUtils.isEmpty(track) || !(elements[TITLE] instanceof TextView title)
+                || !TextUtils.equals(track, title.getText())
+                || !(elements[COVER] instanceof android.widget.ImageView cover)
+                || !(cover.getDrawable() instanceof android.graphics.drawable.BitmapDrawable drawable)) return null;
+        android.graphics.Bitmap bitmap = drawable.getBitmap();
+        return bitmap != null && !bitmap.isRecycled() ? bitmap : null;
+    }
+
     private void ensureLarge() {
         if (triedLarge) return;
         triedLarge = true;

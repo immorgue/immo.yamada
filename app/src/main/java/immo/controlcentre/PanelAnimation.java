@@ -15,6 +15,10 @@ final class PanelAnimation {
     record RowPose(float alpha, float scale, float offset, float pivot) {
         static final RowPose REST = new RowPose(1, 1, 0, .5f);
 
+        boolean isAtRest() {
+            return Math.abs(offset) <= .5f && Math.abs(scale - 1f) <= .01f && alpha >= .99f;
+        }
+
         static RowPose read(View row) {
             if (row == null) return null;
             float pivot = row.getHeight() == 0 ? .5f : row.getPivotY() / row.getHeight();
