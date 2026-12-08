@@ -398,21 +398,165 @@ final class PageRail extends View {
         else lastFrame = 0;
     }
 
+    private final android.graphics.Matrix noteMatrix = new android.graphics.Matrix();
+    private final Path notePath = new Path();
+    private final Paint noteBitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint notePathPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF noteBounds = new RectF();
+    private float noteR = -1, noteX, noteY;
+    private int noteTint;
+    private android.graphics.Bitmap stockNote;
+    private boolean stockNoteLooked;
+
+    /**
+     * The media mark: the double note of SystemUI's own "nothing playing" cover
+     * (ic_oplus_media_panel_cover_default), lifted out of that drawable so the rail shows exactly the stock glyph.
+     * Only if that fails is a drawn copy of it used. (Ported from ONextBox PR #62.)
+     */
+    private void drawStockNote(Canvas canvas, float cx, float cy, float r) {
+        android.graphics.Bitmap note = stockNote();
+        int color = marks.getColor();
+        if (note != null) {
+            int opaque = color | 0xff000000;
+            if (opaque != noteTint) {
+                noteTint = opaque;
+                noteBitmapPaint.setColorFilter(new android.graphics.PorterDuffColorFilter(opaque, android.graphics.PorterDuff.Mode.SRC_IN));
+            }
+            noteBitmapPaint.setAlpha(marks.getAlpha());
+            float side = r * 1.7f, scale = side / Math.max(note.getWidth(), note.getHeight());
+            float w = note.getWidth() * scale, h = note.getHeight() * scale;
+            noteBounds.set(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2);
+            canvas.drawBitmap(note, null, noteBounds, noteBitmapPaint);
+            return;
+        }
+        if (r != noteR || cx != noteX || cy != noteY) {
+            noteR = r;
+            noteX = cx;
+            noteY = cy;
+            notePath.rewind();
+            // In a 24-unit box, shaped after the stock glyph: round heads, stems on their right edge and one
+            // beam over both stems that climbs to the right, all with softly rounded corners.
+            Path head = new Path();
+            RectF oval = new RectF();
+            for (float[] at : new float[][]{{6.3f, 18.3f}, {17.1f, 16.1f}}) {
+                oval.set(at[0] - 3.9f, at[1] - 3.3f, at[0] + 3.9f, at[1] + 3.3f);
+                head.rewind();
+                head.addOval(oval, Path.Direction.CW);
+                noteMatrix.setRotate(-18, at[0], at[1]);
+                head.transform(noteMatrix);
+                notePath.addPath(head);
+            }
+            notePath.moveTo(8.1f, 18.3f);
+            notePath.lineTo(8.1f, 5.6f);
+            notePath.lineTo(20.9f, 2.4f);
+            notePath.lineTo(20.9f, 16.1f);
+            notePath.lineTo(18.9f, 16.1f);
+            notePath.lineTo(18.9f, 5.5f);
+            notePath.lineTo(10.1f, 7.7f);
+            notePath.lineTo(10.1f, 18.3f);
+            notePath.close();
+            float scale = r * 1.7f / 19f;
+            noteMatrix.setTranslate(-12.4f, -11.6f);
+            noteMatrix.postScale(scale, scale);
+            noteMatrix.postTranslate(cx, cy);
+            notePath.transform(noteMatrix);
+            notePath.setFillType(Path.FillType.WINDING);
+            notePathPaint.setPathEffect(new android.graphics.CornerPathEffect(0.8f * scale));
+        }
+        notePathPaint.setColor(color);
+        canvas.drawPath(notePath, notePathPaint);
+    }
+
+    /** The glyph of the stock no-media cover as a white bitmap (its alpha is the glyph), or null. */
+    private android.graphics.Bitmap stockNote() {
+        if (stockNoteLooked) return stockNote;
+        stockNoteLooked = true;
+        String result;
+        try {
+            int id = getResources().getIdentifier("ic_oplus_media_panel_cover_default", "drawable", "com.android.systemui");
+            android.graphics.drawable.Drawable cover = id != 0 ? getContext().getDrawable(id) : null;
+            stockNote = cover != null ? glyphOf(cover) : null;
+            result = cover == null ? "stock cover missing, drawing own note"
+                    : stockNote == null ? "no glyph found in the stock cover, drawing own note"
+                    : "taken from the stock cover (" + stockNote.getWidth() + "x" + stockNote.getHeight() + ")";
+        } catch (RuntimeException failed) {
+            stockNote = null;
+            result = "stock cover failed (" + failed + "), drawing own note";
+        }
+        ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                "Rail: media mark " + result, null);
+        return stockNote;
+    }
+
+    /**
+     * Separates the glyph from its rounded-square backdrop: the backdrop is one flat shade, so every pixel's
+     * difference from that shade, scaled by the glyph's strongest difference, is the glyph's coverage.
+     */
+    static android.graphics.Bitmap glyphOf(android.graphics.drawable.Drawable cover) {
+        int n = 192;
+        android.graphics.Bitmap source = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888);
+        cover.setBounds(0, 0, n, n);
+        cover.draw(new Canvas(source));
+        int[] pixels = new int[n * n];
+        source.getPixels(pixels, 0, n, 0, 0, n, n);
+        source.recycle();
+        // The backdrop's shade, from points well inside its edges but away from the glyph in the middle.
+        float backdrop = 0;
+        int samples = 0;
+        int[][] spots = {{n / 8, n / 2}, {n * 7 / 8, n / 2}, {n / 2, n / 8}, {n / 2, n * 7 / 8},
+                {n / 6, n / 6}, {n * 5 / 6, n / 6}, {n / 6, n * 5 / 6}, {n * 5 / 6, n * 5 / 6}};
+        for (int[] spot : spots) {
+            int pixel = pixels[spot[1] * n + spot[0]];
+            if (Color.alpha(pixel) < 128) continue;
+            backdrop += luma(pixel);
+            samples++;
+        }
+        if (samples == 0) return null;
+        backdrop /= samples;
+        float peak = 0;
+        for (int pixel : pixels) if (Color.alpha(pixel) >= 128) peak = Math.max(peak, Math.abs(luma(pixel) - backdrop));
+        if (peak < 12) return null;
+        int[] glyph = new int[n * n];
+        int left = n, top = n, right = -1, bottom = -1;
+        for (int i = 0; i < pixels.length; i++) {
+            int pixel = pixels[i];
+            float cover01 = Math.abs(luma(pixel) - backdrop) / peak * Color.alpha(pixel) / 255f;
+            // Ignore the faint anti-aliased rim of the backdrop itself.
+            cover01 = Math.max(0, Math.min(1, (cover01 - .15f) / .85f));
+            int alpha = Math.round(cover01 * 255);
+            if (alpha == 0) continue;
+            glyph[i] = Color.argb(alpha, 255, 255, 255);
+            if (alpha > 60) {
+                int x = i % n, y = i / n;
+                left = Math.min(left, x);
+                right = Math.max(right, x);
+                top = Math.min(top, y);
+                bottom = Math.max(bottom, y);
+            }
+        }
+        // Nothing found, or "everything" (the backdrop was not one shade): not a glyph.
+        if (right < 0 || right - left > n * .9f || bottom - top > n * .9f) return null;
+        left = Math.max(0, left - 2);
+        top = Math.max(0, top - 2);
+        right = Math.min(n - 1, right + 2);
+        bottom = Math.min(n - 1, bottom + 2);
+        int width = right - left + 1, height = bottom - top + 1;
+        android.graphics.Bitmap out = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888);
+        out.setPixels(glyph, top * n + left, n, 0, 0, width, height);
+        return out;
+    }
+
+    private static float luma(int pixel) {
+        return .299f * Color.red(pixel) + .587f * Color.green(pixel) + .114f * Color.blue(pixel);
+    }
+
     /** Draws a rail mark centred on (cx, cy) within about {@code r} of the centre. */
     private void drawIcon(Canvas canvas, String icon, float cx, float cy, float r) {
         shape.rewind();
         switch (icon) {
             case "music" -> {
-                // A beamed pair of notes.
-                float head = r * .32f;
-                canvas.drawOval(cx - r * .85f, cy + r * .35f, cx - r * .85f + head * 2.1f, cy + r * .35f + head * 1.7f, marks);
-                canvas.drawOval(cx + r * .1f, cy + r * .15f, cx + r * .1f + head * 2.1f, cy + r * .15f + head * 1.7f, marks);
-                strokes.setStrokeWidth(r * .2f);
-                float leftStem = cx - r * .85f + head * 2f, rightStem = cx + r * .1f + head * 2f;
-                canvas.drawLine(leftStem, cy + r * .55f, leftStem, cy - r * .7f, strokes);
-                canvas.drawLine(rightStem, cy + r * .35f, rightStem, cy - r * .9f, strokes);
-                strokes.setStrokeWidth(r * .34f);
-                canvas.drawLine(leftStem, cy - r * .7f, rightStem, cy - r * .9f, strokes);
+                // The stock media cover's own double note, taken from ic_oplus_media_panel_cover_default.
+                drawStockNote(canvas, cx, cy, r);
             }
             case "signal" -> {
                 // An antenna with two waves on each side.
