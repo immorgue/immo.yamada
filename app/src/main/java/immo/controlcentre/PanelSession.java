@@ -42,6 +42,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         final NativeTile.Api tileApi;
         final NativePluginTile.Api pluginTiles;
         final NativeWidgets.Api widgets;
+        StockExpandedPlayer.Api expandedMedia;
         final ResizeSpring.Api resize;
         final PanelAnimation animation;
         final NativeReflow reflow;
@@ -270,7 +271,6 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             if (closingNow) {
                 grid.collapseFolderForPanelClose(!api.editing.getBoolean(controller));
             }
-            updateCloseFade(closingNow);
             String blocked = null;
             if (!enabled) blocked = "disabled in remote preferences";
             else if (isLockScreenShowing() && api.unlockFromQuickSettings == null) {
@@ -308,6 +308,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
 
             boolean editing = api.editing.getBoolean(controller);
             stockEditing = editing;
+            if (scroll.currentPanel() != 0 && !closingNow) resetPageWhenCollapsed();
             boolean adding = api.adding.getBoolean(controller);
             trackCatalogPanel(adding);
             boolean resting = (boolean) api.fullyExpanded.invoke(controller)
@@ -352,11 +353,11 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             grid.setTileNames(stockTileNamesEnabled());
             grid.setEditing(editing && !adding && !landscape && !locked);
             activate();
-            updateRail(adding, horizontalSwipe, editing, locked);
-            refreshPluginCards(editing);
-            reportGridStatus(locked ? "active on lock screen" : "active");
             grid.setListening(root.isShown() && tilePanel.isShown());
             if (root.isShown()) mirrorVerticalRows(editing, resting);
+            updateRail(adding, editing, locked);
+            refreshPluginCards(editing);
+            reportGridStatus(locked ? "active on lock screen" : "active");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.w(ControlCentreModule.TAG, "Switching back to the stock panel", error);
             close();
@@ -1151,7 +1152,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     }
 
     void resetPageWhenCollapsed() throws ReflectiveOperationException {
-        if (active && !root.isShown() && (boolean) api.fullyCollapsed.invoke(controller)) {
+        if (active && !api.tracking.getBoolean(controller) && (boolean) api.fullyCollapsed.invoke(controller)) {
             scroll.resetPosition();
         }
     }
@@ -1173,7 +1174,18 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             Log.i(ControlCentreModule.TAG, "Native horizontal swipe bound to " + targets.all().size()
                     + " tiles with " + targets.trailing().size() + " lower edge targets");
         }
-        return targets;
+        if (!railMounted) return targets;
+        List<View> all = new ArrayList<>();
+        List<View> trailing = new ArrayList<>();
+        if (scroll.showsPanelView()) {
+            all.add(scroll);
+            trailing.add(scroll);
+        } else {
+            all.addAll(targets.all());
+            trailing.addAll(targets.trailing());
+        }
+        all.add(rail);
+        return new PanelAnimation.SwipeTargets(all, trailing);
     }
 
     boolean isStockTile(View view) {
@@ -1213,7 +1225,16 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         scroll.setScaleX(personal.getScaleX());
         scroll.setScaleY(personal.getScaleY());
         scroll.setTranslationY(personal.getTranslationY());
-        grid.mirrorVerticalRows(nativeRows, api.closing.getBoolean(controller) ? 1 : openingCascade);
+        railVerticalAlpha = 1f;
+        for (PanelAnimation.RowPose pose : nativeRows) {
+            if (pose != null) {
+                railVerticalAlpha = Math.max(0f, Math.min(1f, pose.alpha()));
+                break;
+            }
+        }
+        float cascade = api.closing.getBoolean(controller) ? 1 : openingCascade;
+        grid.mirrorVerticalRows(nativeRows, cascade);
+        for (RailPanel panel : railPanels) panel.mirrorVerticalRows(nativeRows, cascade);
         scroll.onVerticalPoseChanged();
         if (!animationBound && !nativeRows.isEmpty()) {
             animationBound = true;
@@ -1243,10 +1264,12 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     private void settleVerticalRows() {
         if (!verticalActive) return;
         verticalActive = false;
+        railVerticalAlpha = 1f;
         scroll.setScaleX(1);
         scroll.setScaleY(1);
         scroll.setTranslationY(0);
         grid.settleVerticalRows();
+        for (RailPanel panel : railPanels) panel.settleVerticalRows();
         scroll.onVerticalPoseChanged();
     }
 
@@ -1290,7 +1313,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
      * Places the page rail in the gutter right of the grid, level with the grid's viewport. Only shown in
      * portrait with more than one page, and not while the tile catalog is open.
      */
-    private void updateRail(boolean adding, boolean horizontalSwipe, boolean editing, boolean locked) {
+    private void updateRail(boolean adding, boolean editing, boolean locked) {
         // The stock catalog opened from an extra panel keeps that panel behind it (the rail itself hides).
         boolean catalogOverPanel = adding && catalogPanel >= 0;
         // The panel shown behind the catalog takes no touches: a tap on the catalog would otherwise reach the
@@ -1334,44 +1357,15 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         }
         // Follow the grid through the stock opening and closing motion.
         rail.setTranslationY(scroll.getTranslationY());
-        railSwipeHidden = horizontalSwipe || catalogOverPanel;
-        applyCloseFade();
+        rail.setAlpha(catalogOverPanel ? 0f : railVerticalAlpha);
+        scroll.setAlpha(scroll.showsPanelView() ? railVerticalAlpha : 1f);
         scroll.setRailShown(true);
         rail.invalidate();
         stockEditingNow = editing;
         updateStockAddButton();
     }
 
-    private boolean railSwipeHidden, wasClosing;
-    private float closeFade = 1;
-    private android.animation.ValueAnimator closeAnimator;
-
-    /**
-     * The stock close (back gesture, swipe up) fades the main grid's rows itself, but not the rail or a rail
-     * panel shown instead of the grid; fade those out with it so they don't linger.
-     */
-    private void updateCloseFade(boolean closingNow) {
-        if (closingNow == wasClosing) return;
-        wasClosing = closingNow;
-        if (closeAnimator != null) closeAnimator.cancel();
-        if (!closingNow) {
-            closeFade = 1;
-            applyCloseFade();
-            return;
-        }
-        closeAnimator = android.animation.ValueAnimator.ofFloat(closeFade, 0);
-        closeAnimator.setDuration(140);
-        closeAnimator.addUpdateListener(animation -> {
-            closeFade = (float) animation.getAnimatedValue();
-            applyCloseFade();
-        });
-        closeAnimator.start();
-    }
-
-    private void applyCloseFade() {
-        rail.setAlpha(railSwipeHidden ? 0 : closeFade);
-        scroll.setAlpha(scroll.showsPanelView() ? closeFade : 1);
-    }
+    private float railVerticalAlpha = 1f;
 
     private boolean stockEditingNow;
     private boolean repairedStockAdd;
@@ -1455,7 +1449,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             saveRailPanels();
             int index = scroll.panelOfView(panel);
             // The new panel is measured in the next layout.
-            scroll.showPanelAfterLayout(index);
+            scroll.showViewAfterLayout(panel);
             return index;
         }
 
@@ -1675,13 +1669,14 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
 
     private void ensureRailMedia() {
         if (railMedia != null || railMediaFailed) return;
-        // The expanded player like the stock full-screen one; the stock large player if media sessions fail.
         try {
-            // The stock expanded page inflated on its own has none of the stock dialog's set-up (glass,
-            // button sizes, session binding), so it looked opaque and empty; the drawn copy matches the stock
-            // expanded player more closely.
-            RailExpandedPlayer expanded = new RailExpandedPlayer(other.getContext());
-            railMedia = new RailMediaPanel(root.getContext(), expanded, () -> scroll.viewportHeight());
+            StockExpandedPlayer stock = StockExpandedPlayer.create(api.expandedMedia, other.getContext());
+            if (stock != null) {
+                railMedia = new RailMediaPanel(root.getContext(), stock, scroll::viewportHeight);
+            } else {
+                RailExpandedPlayer expanded = new RailExpandedPlayer(other.getContext(), grid::mediaArtworkFor);
+                railMedia = new RailMediaPanel(root.getContext(), expanded, scroll::viewportHeight);
+            }
         } catch (RuntimeException | LinkageError error) {
             Log.w(ControlCentreModule.TAG, "Rail media: expanded player unavailable", error);
             NativeWidgets.StandalonePlayer player = NativeWidgets.StandalonePlayer.create(
@@ -1709,6 +1704,10 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         // Whatever happens next, the stock edit "+" must not stay hidden after the rail goes away.
         updateStockAddButton();
         scroll.setAlpha(1);
+        scroll.setTransitionAlpha(1);
+        scroll.setTranslationX(0);
+        rail.setTransitionAlpha(1);
+        rail.setTranslationX(0);
         scroll.setRailShown(false);
         scroll.setStackMode(false);
         releaseRailMedia();

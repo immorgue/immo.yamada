@@ -5,6 +5,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
 import java.util.function.IntSupplier;
+import java.util.function.IntUnaryOperator;
 
 /**
  * The page rail's media panel: the expanded player, centred in the panel at the height {@code playerHeight}
@@ -13,23 +14,23 @@ import java.util.function.IntSupplier;
 final class RailMediaPanel extends FrameLayout {
     private final View player;
     private final Runnable release;
-    private final IntSupplier playerHeight;
+    private final IntUnaryOperator playerHeight;
 
     RailMediaPanel(Context context, NativeWidgets.StandalonePlayer player, IntSupplier playerHeight) {
-        this(context, player.view, player::release, playerHeight);
+        this(context, player.view, player::release, width -> playerHeight.getAsInt());
     }
 
     RailMediaPanel(Context context, RailExpandedPlayer player, IntSupplier playerHeight) {
-        this(context, player, player::release, () -> Math.min(playerHeight.getAsInt(),
-                player.getWidth() > 0 ? player.preferredHeight(player.getWidth()) : playerHeight.getAsInt()));
+        this(context, player, player::release,
+                width -> Math.min(playerHeight.getAsInt(), player.preferredHeight(width)));
     }
 
     RailMediaPanel(Context context, StockExpandedPlayer player, IntSupplier playerHeight) {
-        this(context, player, player::release, () -> Math.min(playerHeight.getAsInt(),
-                player.getWidth() > 0 ? player.preferredHeight(player.getWidth()) : playerHeight.getAsInt()));
+        this(context, player, player::release,
+                width -> Math.min(playerHeight.getAsInt(), player.preferredHeight(width)));
     }
 
-    private RailMediaPanel(Context context, View player, Runnable release, IntSupplier playerHeight) {
+    private RailMediaPanel(Context context, View player, Runnable release, IntUnaryOperator playerHeight) {
         super(context);
         this.player = player;
         this.release = release;
@@ -45,13 +46,23 @@ final class RailMediaPanel extends FrameLayout {
      * Only the panel on screen takes touches. Rail panels sit above the main grid in the pager, so a hidden
      * one must not swallow touches meant for the main grid's tiles.
      */
-    void setTouchable(boolean touchable) { this.touchable = touchable; }
+    void setTouchable(boolean touchable) {
+        this.touchable = touchable;
+        if (player instanceof StockExpandedPlayer stock) stock.setSelectedPanel(touchable);
+    }
 
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
         return touchable && super.dispatchTouchEvent(event);
     }
 
     View player() { return player; }
+
+    boolean usesStockCard() { return player instanceof StockExpandedPlayer; }
+
+    @Override public boolean hasOverlappingRendering() {
+        // Keep the native card on the window canvas so its backdrop has the correct source.
+        return !usesStockCard();
+    }
 
     /** Bounds of the player in panel coordinates, for centring the small panel on it. */
     boolean contentBounds(android.graphics.RectF out) {
@@ -61,7 +72,7 @@ final class RailMediaPanel extends FrameLayout {
     }
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
-        int height = Math.min(MeasureSpec.getSize(heightSpec), Math.max(0, playerHeight.getAsInt()));
+        int height = Math.min(MeasureSpec.getSize(heightSpec), Math.max(0, playerHeight.applyAsInt(MeasureSpec.getSize(widthSpec))));
         LayoutParams params = (LayoutParams) player.getLayoutParams();
         if (height > 0 && params.height != height) params.height = height;
         super.onMeasure(widthSpec, heightSpec);
