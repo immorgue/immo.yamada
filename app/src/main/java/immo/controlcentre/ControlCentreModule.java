@@ -26,10 +26,35 @@ public final class ControlCentreModule extends XposedModule {
     private ClassLoader panelLoader;
     private volatile boolean retiring;
 
+    private static volatile ControlCentreModule instance;
+
     public ClassLoader panelClassLoader() { return panelLoader; }
+
+    /** Writes to the LSPosed module log (SystemUI's own logcat lines are filtered on ColorOS). */
+    static void moduleLog(int priority, String tag, String message, Throwable error) {
+        ControlCentreModule module = instance;
+        if (module == null) {
+            Log.println(priority, tag, error == null ? message : message + "\n" + Log.getStackTraceString(error));
+        } else if (error == null) {
+            module.log(priority, tag, message);
+        } else {
+            module.log(priority, tag, message, error);
+        }
+    }
+
+    /**
+     * Hooks {@code method} after the module has loaded (e.g. a list class found only when the catalog opens).
+     * LSPosed hands the handle back as an old hook handle on hot reload, where it is unhooked with the rest.
+     */
+    static HookHandle hookAtRuntime(Method method, io.github.libxposed.api.XposedInterface.Hooker hooker) {
+        ControlCentreModule module = instance;
+        if (module == null) throw new IllegalStateException("Control centre module is not loaded");
+        return module.hook(method).intercept(hooker);
+    }
 
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
         process = param.getProcessName();
+        instance = this;
     }
 
     @Override public void onPackageReady(PackageReadyParam param) {
@@ -104,6 +129,13 @@ public final class ControlCentreModule extends XposedModule {
             stage = "registering animation hooks";
             api.animation.install(this, this::swipeSession, hooks);
             api.widgets.install(this, hooks);
+            try {
+                api.expandedMedia = new StockExpandedPlayer.Api(loader);
+                api.expandedMedia.install(this, hooks);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                api.expandedMedia = null;
+                log(Log.INFO, TAG, "Rail media: expanded card API unavailable", unavailable);
+            }
             installTileDialogAnchors(loader, hooks);
             stage = "registering page gesture hooks";
             installGridPaging(loader, hooks);
@@ -111,6 +143,12 @@ public final class ControlCentreModule extends XposedModule {
             installRecommendedCatalog(api, hooks);
             installCatalogOverflow(api, hooks);
             installPluginEditing(api, hooks);
+            try {
+                // Always on: only acts when a theme ships an oversized icon into the "my devices" panel.
+                DeviceIconSizeGuard.install(this, hooks);
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                log(Log.WARN, TAG, "Device icon size guard unavailable", unavailable);
+            }
             hooks.add(hook(attach).intercept(chain -> {
                 Object result = chain.proceed();
                 ensureSession(api, chain.getThisObject());
@@ -224,6 +262,27 @@ public final class ControlCentreModule extends XposedModule {
             Method tileInfo = add.getMethod("getGridTileInfo");
             hooks.add(hook(api.sendIntent).intercept(chain -> {
                 Object request = chain.getArg(0);
+                if (add.isInstance(request)) {
+                    // Opened from a rail panel: the stock catalog adds to that panel instead of the main one.
+                    for (PanelSession session : sessions.values()) {
+                        try {
+                            if (session.addCatalogTileToRailPanel(chain.getThisObject(), tileInfo.invoke(request))) {
+                                return null;
+                            }
+                        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                            log(Log.WARN, TAG, "Rail catalog routing failed", unavailable);
+                        }
+                    }
+                }
+                if (add.isInstance(request)) {
+                    // A tile added to the main panel: the stock catalog gives no feedback for it on this build.
+                    for (PanelSession session : sessions.values()) {
+                        if (session.usesUnifiedCatalog(chain.getThisObject())) {
+                            session.mainCatalogAdded();
+                            break;
+                        }
+                    }
+                }
                 if (chain.getArg(1) == api.targetPersonal && add.isInstance(request)) {
                     for (PanelSession session : sessions.values()) {
                         if (!session.usesUnifiedCatalog(chain.getThisObject())) continue;

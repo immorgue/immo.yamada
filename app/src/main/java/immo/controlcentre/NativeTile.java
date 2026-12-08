@@ -247,6 +247,7 @@ final class NativeTile implements TileSource {
 
     static final class NativeOutline {
         private record Override(Object stock, Object custom, float radius, boolean circular) {}
+        private record AppliedPath(Object provider, int width, int height, float radius, Float weight) {}
 
         private final Method transition, backgroundView, getPath, setPath, invalidatePath, radius, weight;
         private final Method mediaCornerParams;
@@ -254,7 +255,7 @@ final class NativeTile implements TileSource {
         private final Method outlineValue;
         private final Constructor<?> rounded;
         private final Map<Drawable, Override> overrides = new WeakHashMap<>();
-        private final Map<Drawable, Object> synchronizedPaths = new WeakHashMap<>();
+        private final Map<Drawable, AppliedPath> synchronizedPaths = new WeakHashMap<>();
 
         private NativeOutline(ClassLoader loader, Class<?> base) throws ReflectiveOperationException {
             transition = base.getMethod("getTransitionDrawable");
@@ -315,24 +316,26 @@ final class NativeTile implements TileSource {
             Object current = getPath.invoke(target);
             Override saved = overrides.get(target);
             Object stock = saved != null && saved.custom() == current ? saved.stock() : current;
-            if (requested < 0 && square) {
+            if (requested < 0 && (square || smooth)) {
                 float half = Math.min(target.getBounds().width(), target.getBounds().height()) / 2f;
                 float nativeRadius = stock == null ? 0 : (float) radius.invoke(stock, target);
                 if (half > 0 && (nativeRadius <= 0 || nativeRadius >= half - .5f)) {
-                    Object media = outlineValue == null ? null : outlineValue.invoke(mediaOutlineFlow);
+                    Object media = !square || outlineValue == null ? null : outlineValue.invoke(mediaOutlineFlow);
                     float mediaRadius = media == null ? 0 : (float) radius.invoke(media, target);
-                    requested = mediaRadius > 0 && mediaRadius < half - .5f ? mediaRadius : fallback;
+                    requested = mediaRadius > 0 && mediaRadius < half - .5f
+                            ? mediaRadius : Math.min(fallback, half * (square ? .46f : .84f));
 
                 }
             }
             if (requested < 0) {
                 overrides.remove(target);
                 if (stock != current) set(target, stock);
-                else if (stock != null && synchronizedPaths.get(target) != stock) synchronize(target, stock);
+                else if (stock != null) synchronize(target, stock);
                 return stock == null ? fallback : (float) radius.invoke(stock, target);
             }
             if (saved != null && saved.custom() == current && saved.circular() == circular
                     && Math.abs(saved.radius() - requested) < .1f) {
+                synchronize(target, current);
                 return requested;
             }
             Float smoothness = stock == null ? null : (Float) weight.invoke(stock, target);
@@ -346,16 +349,22 @@ final class NativeTile implements TileSource {
 
         private void set(Drawable target, Object provider) throws ReflectiveOperationException {
             setPath.invoke(target, provider);
+            synchronizedPaths.remove(target);
             synchronize(target, provider);
         }
 
         private void synchronize(Drawable target, Object provider) throws ReflectiveOperationException {
+            float cornerRadius = provider == null ? 0f : (float) radius.invoke(provider, target);
+            Float cornerWeight = provider == null ? null : (Float) weight.invoke(provider, target);
+            AppliedPath next = new AppliedPath(provider, target.getBounds().width(), target.getBounds().height(),
+                    cornerRadius, cornerWeight);
+            if (next.equals(synchronizedPaths.get(target))) return;
             invalidatePath.invoke(target);
             if (provider != null && mediaCornerParams != null
                     && mediaCornerParams.getDeclaringClass().isInstance(target)) {
-                mediaCornerParams.invoke(target, radius.invoke(provider, target), weight.invoke(provider, target));
+                mediaCornerParams.invoke(target, cornerRadius, cornerWeight);
             }
-            synchronizedPaths.put(target, provider);
+            synchronizedPaths.put(target, next);
             target.invalidateSelf();
         }
     }
@@ -478,6 +487,11 @@ final class NativeTile implements TileSource {
     }
 
     float cornerRadius(View renderer, float requested, float fallback, boolean square, float wideFraction) {
+        return cornerRadius(renderer, requested, fallback, square, wideFraction, false);
+    }
+
+    float cornerRadius(View renderer, float requested, float fallback, boolean square, float wideFraction,
+                       boolean wide) {
         if (api.outline == null) return requested < 0 ? fallback : requested;
         try {
             Drawable shape = (Drawable) api.outline.transition.invoke(renderer);
@@ -486,7 +500,11 @@ final class NativeTile implements TileSource {
                 if (shape.getBounds().isEmpty()) {
                     shape.setBounds(0, 0, background.getWidth(), background.getHeight());
                 }
-                if (square) fallback = updateSquareMaterial(renderer, fallback);
+                if (square) {
+                    float stockRadius = updateSquareMaterial(renderer, fallback);
+                    float half = Math.min(shape.getBounds().width(), shape.getBounds().height()) / 2f;
+                    if (stockRadius > 0f && stockRadius < half - .5f) fallback = stockRadius;
+                }
             }
             float half = Math.min(shape.getBounds().width(), shape.getBounds().height()) / 2f;
             if (wideFraction >= 0 && half > 0) {
@@ -496,7 +514,7 @@ final class NativeTile implements TileSource {
             }
             boolean capsule = !square && shape.getBounds().width() > shape.getBounds().height()
                     && half > 0 && requested >= half;
-            return api.outline.apply(shape, capsule ? half : requested, fallback, square, capsule, false);
+            return api.outline.apply(shape, capsule ? half : requested, fallback, square, capsule, wide);
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             return requested < 0 ? fallback : requested;
         }
@@ -549,7 +567,9 @@ final class NativeTile implements TileSource {
                     squareMaterials.put(renderer, new MediaMaterial(base, theme, nextBase, nextTheme));
                 }
             }
-            if (style.pathProvider.invoke(drawable) != outline) {
+            Object current = style.pathProvider.invoke(drawable);
+            NativeOutline.Override custom = api.outline.overrides.get(drawable);
+            if (current != outline && (custom == null || current != custom.custom() || outline != custom.stock())) {
                 style.setPathProvider.invoke(drawable, outline);
                 style.invalidatePath.invoke(drawable);
                 renderer.invalidate();
@@ -688,6 +708,26 @@ final class NativeTile implements TileSource {
         }
     }
 
+    /** The tile's current stock icon, for the rail panel's add sheet; null when it cannot be read. */
+    Drawable currentIcon() {
+        try {
+            Object state = api.getState.invoke(tile);
+            Object icon = state == null ? null : api.icon.get(state);
+            Supplier<?> supplier = state == null ? null : (Supplier<?>) api.iconSupplier.get(state);
+            if (supplier != null) {
+                Object dynamic = supplier.get();
+                if (dynamic != null) icon = dynamic;
+            }
+            Drawable drawable = icon == null ? null : (Drawable) api.iconDrawable.invoke(icon, context);
+            if (drawable == null) return null;
+            Drawable.ConstantState original = drawable.getConstantState();
+            if (original != null) drawable = original.newDrawable(context.getResources());
+            return drawable.mutate();
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
     CharSequence currentLabel() {
         try {
             return readLabel(api.getState.invoke(tile));
@@ -695,6 +735,33 @@ final class NativeTile implements TileSource {
             return null;
         }
     }
+
+    /** The tile's fixed name (the one the stock tile catalog shows), not its changing state label. */
+    java.util.List<CharSequence> catalogLabels() {
+        java.util.List<CharSequence> labels = new java.util.ArrayList<>();
+        try {
+            CharSequence fixed = (CharSequence) api.getLabel.invoke(tile);
+            if (!TextUtils.isEmpty(fixed)) labels.add(fixed);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            // Only the state label below.
+        }
+        CharSequence current = currentLabel();
+        if (!TextUtils.isEmpty(current)) labels.add(current);
+        return labels;
+    }
+
+    /** A source of its own over the same stock tile (its own callback and listening owner). */
+    NativeTile copy(Context context) {
+        try {
+            return new NativeTile(api, id, context, tile);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(ControlCentreModule.TAG, "Unable to copy tile " + id + " for a rail panel", error);
+            return null;
+        }
+    }
+
+    /** The stock tile object this source wraps, so a rail panel can show the same tile on its own. */
+    Object stockTile() { return tile; }
 
     private CharSequence readLabel(Object state) throws ReflectiveOperationException {
         if (state != null) {

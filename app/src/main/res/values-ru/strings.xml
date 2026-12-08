@@ -101,4 +101,16 @@
     <string name="shortcut_background_opacity">Непрозрачность подложки · %1$d%%</string>
     <string name="shortcut_active_material">Материал активной плитки на логотипе</string>
     <string name="module_master_switch">Yamada tweaks</string>
+    <string name="grid_lock_screen_actions">Плитки на экране блокировки</string>
+    <string name="grid_lock_screen_actions_help">Нажимать и удерживать плитки и открывать папки на экране блокировки без разблокировки. Плитки, которые защищает сама система, всё равно могут попросить разблокировать</string>
+    <string name="grid_page_rail">Рейка панелей</string>
+    <string name="grid_page_rail_help">Вертикальная рейка у правого края: основная панель, медиаплеер и до 4 дополнительных панелей, которые добавляются нажатием на «+». Долгое нажатие на значок дополнительной панели удаляет её. Проведите по рейке, чтобы переключать панели</string>
+    <string name="grid_page_rail_icon_main">Значок основной панели</string>
+    <string name="grid_page_rail_icon_panel">Значок доп. панели %1$d</string>
+    <string name="grid_page_rail_icon_heart">Сердце</string>
+    <string name="grid_page_rail_icon_music">Музыка</string>
+    <string name="grid_page_rail_icon_signal">Подключения</string>
+    <string name="grid_page_rail_icon_star">Звезда</string>
+    <string name="grid_page_rail_icon_home">Дом</string>
+    <string name="grid_page_rail_icon_dot">Точка</string>
 </resources>
