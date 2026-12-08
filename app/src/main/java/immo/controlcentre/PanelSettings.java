@@ -24,6 +24,8 @@ public final class PanelSettings {
     static final String WHITE_WIDE_TILES = "white_wide_tiles";
     /** Vertical panel rail at the right edge that switches between the grid panels; absent means off. */
     static final String PAGE_RAIL = "page_rail";
+    /** Tiles act on the lock screen (tap, long press, folders) without the unlock screen; absent means off. */
+    static final String LOCK_SCREEN_ACTIONS = "lock_screen_actions";
     /**
      * Mark of each panel on the page rail, like favourites: a comma list of {@link #RAIL_ICONS} names for the
      * main panel and extra panels 1..4 (the media mark is fixed). Missing or unknown entries use the default.
@@ -195,6 +197,16 @@ public final class PanelSettings {
         return true;
     }
 
+    public static boolean configuredLockScreenActions(Context context) {
+        return local(context).getBoolean(LOCK_SCREEN_ACTIONS, false);
+    }
+
+    public static boolean setLockScreenActions(Context context, boolean enabled) {
+        if (!local(context).edit().putBoolean(LOCK_SCREEN_ACTIONS, enabled).commit()) return false;
+        publishLater(context, false);
+        return true;
+    }
+
     public static boolean configuredPageRail(Context context) {
         return local(context).getBoolean(PAGE_RAIL, false);
     }
@@ -288,6 +300,7 @@ public final class PanelSettings {
             boolean wideFolders = configuredWideFolders(context);
             boolean whiteWideTiles = configuredWhiteWideTiles(context);
             boolean pageRail = configuredPageRail(context);
+            boolean lockScreenActions = configuredLockScreenActions(context);
             String railIcons = formatRailIcons(configuredRailIcons(context));
             String appearance = local(context).getString(APPEARANCE, "");
             if (!preferences.contains(ENABLED) || preferences.getBoolean(ENABLED, false) != enabled
@@ -297,11 +310,13 @@ public final class PanelSettings {
                     || preferences.getBoolean(WIDE_FOLDERS, false) != wideFolders
                     || preferences.getBoolean(WHITE_WIDE_TILES, false) != whiteWideTiles
                     || preferences.getBoolean(PAGE_RAIL, false) != pageRail
+                    || preferences.getBoolean(LOCK_SCREEN_ACTIONS, false) != lockScreenActions
                     || !railIcons.equals(preferences.getString(PAGE_RAIL_ICONS, ""))) {
                 if (!preferences.edit().putBoolean(ENABLED, enabled)
                         .putBoolean(MODULE_ENABLED, moduleEnabled).putInt(CASCADE, cascade)
                         .putString(APPEARANCE, appearance).putBoolean(WIDE_FOLDERS, wideFolders)
                         .putBoolean(WHITE_WIDE_TILES, whiteWideTiles).putBoolean(PAGE_RAIL, pageRail)
+                        .putBoolean(LOCK_SCREEN_ACTIONS, lockScreenActions)
                         .putString(PAGE_RAIL_ICONS, railIcons).commit()) {
                     Log.w(ControlCentreModule.TAG, "Unable to publish grid settings to LSPosed");
                 }

@@ -31,13 +31,13 @@ final class RailPanel extends FrameLayout {
     private final TextView addTiles, emptyHint;
     private final Consumer<List<String>> save;
     private final Map<String, TileSource> sources = new HashMap<>();
-    private final java.util.function.Supplier<TileSource> mediaFactory;
+    private final java.util.function.Function<String, TileSource> mediaFactory;
     private final List<String> ids;
     private Map<String, NativeTile> available = Map.of();
     private boolean editing;
 
     RailPanel(Context context, SharedPreferences layout, List<String> ids, Consumer<List<String>> save,
-              java.util.function.Supplier<TileSource> mediaFactory,
+              java.util.function.Function<String, TileSource> mediaFactory,
               ResizeSpring.Api springApi, BooleanSupplier isLocked, Runnable requestUnlock,
               ClassLoader stockLoader, FrameLayout folderHost) {
         super(context);
@@ -49,6 +49,8 @@ final class RailPanel extends FrameLayout {
         grid = new TileGrid(context, new GridPreferences(layout), this::remove, springApi, null, null,
                 isLocked, requestUnlock, stockLoader, folderHost);
         pager = new TileGrid.Pager(context);
+        // Outside edit mode the stock tiles keep the slide from the pager; this pager takes sideways slides itself.
+        pager.setPagesOverTiles(true);
         pager.addView(grid, new FrameLayout.LayoutParams(-1, -2));
         addView(pager, new LayoutParams(-1, -1));
 
@@ -97,11 +99,34 @@ final class RailPanel extends FrameLayout {
      */
     void setTouchable(boolean touchable) { this.touchable = touchable; }
 
+    /**
+     * True when a sideways slide on this panel turns its pages. The stock shade pager above (notifications and
+     * control centre side by side) asks this before taking a sideways slide for itself, as it does for the main
+     * panel; without it the stock pager could take the slide and the panel would not turn its page.
+     */
+    boolean wantsPageSwipe(android.view.MotionEvent event) {
+        return touchable && !touchesBlocked && (pager.startsPageSlide(event) || pager.wantsPageSwipe(event));
+    }
+
     @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
-        return touchable && super.dispatchTouchEvent(event);
+        return touchable && !touchesBlocked && super.dispatchTouchEvent(event);
     }
 
     List<String> ids() { return List.copyOf(ids); }
+
+    void refreshPluginHosts(boolean mounted, boolean stockEditing) { grid.refreshPluginHosts(mounted, stockEditing); }
+    void refreshPluginHosts(boolean mounted, boolean stockEditing, boolean onScreen) {
+        grid.refreshPluginHosts(mounted, stockEditing, onScreen);
+    }
+
+    /** Takes the saved tile list over when it differs (another catalog pass may have saved it). */
+    boolean syncIds(List<String> saved) {
+        if (saved.equals(ids)) return false;
+        trace("Rail panel: list " + ids + " replaced by saved " + saved);
+        ids.clear();
+        ids.addAll(saved);
+        return true;
+    }
 
     /**
      * New stock tile list: {@code stock} maps each tile id on the control centre to its stock tile source.
@@ -110,14 +135,20 @@ final class RailPanel extends FrameLayout {
     void refresh(Map<String, NativeTile> stock) {
         available = stock;
         List<TileSource> shown = new ArrayList<>();
+        java.util.Set<String> keep = new java.util.HashSet<>(ids);
         for (String id : ids) {
-            if (SystemControls.MEDIA_SPEC.equals(id)) {
-                TileSource media = sources.get(id);
-                if (media == null && mediaFactory != null) {
-                    media = mediaFactory.get();
-                    if (media != null) sources.put(id, media);
+            List<String> special = specialKeys(id);
+            if (special != null) {
+                // The stock-only cards (media, brightness and volume, My Devices) are views of their own.
+                for (String key : special) {
+                    keep.add(key);
+                    TileSource source = sources.get(key);
+                    if (source == null && mediaFactory != null) {
+                        source = mediaFactory.apply(key);
+                        if (source != null) sources.put(key, source);
+                    }
+                    if (source != null) shown.add(source);
                 }
-                if (media != null) shown.add(media);
                 continue;
             }
             NativeTile main = stock.get(id);
@@ -130,17 +161,25 @@ final class RailPanel extends FrameLayout {
             }
             shown.add(own);
         }
-        sources.keySet().retainAll(ids);
+        sources.keySet().retainAll(keep);
         grid.submit(shown);
         emptyHint.setVisibility(shown.isEmpty() && !editing ? VISIBLE : GONE);
     }
 
+    /** The source keys of a stock-only card, or null for an ordinary tile. */
+    static List<String> specialKeys(String id) {
+        // Brightness and volume are one card on an extra panel (NativeWidgets.SliderCard), as in the stock catalog.
+        if (SystemControls.MEDIA_SPEC.equals(id) || SystemControls.SLIDER_SPEC.equals(id) || NativePluginTile.DEVICE_SPEC.equals(id)) return List.of(id);
+        return null;
+    }
+
     void sync(PanelSettings.Appearance appearance, boolean wideFolders, boolean whiteWideTiles, boolean tileNames,
-              boolean locked, boolean editing, boolean listening, TileLayout profile) {
+              boolean locked, boolean lockScreenActions, boolean editing, boolean listening, TileLayout profile) {
         grid.setAppearance(appearance);
         grid.setWideFolders(wideFolders);
         grid.setWhiteWideTiles(whiteWideTiles);
         grid.setTileNames(tileNames);
+        grid.setLockScreenActions(lockScreenActions);
         grid.setLocked(locked);
         grid.setEditing(editing && !locked);
         grid.setListening(listening);
@@ -163,12 +202,43 @@ final class RailPanel extends FrameLayout {
     }
 
     /** Adds a tile picked in the stock catalog. */
+    private boolean touchesBlocked;
+
+    /** While the stock catalog is open over this panel, touches go past it to the catalog. */
+    void setTouchesBlocked(boolean blocked) {
+        if (touchesBlocked == blocked) return;
+        touchesBlocked = blocked;
+        if (blocked) {
+            // End any gesture the panel was in the middle of.
+            long now = android.os.SystemClock.uptimeMillis();
+            android.view.MotionEvent cancel = android.view.MotionEvent.obtain(now, now,
+                    android.view.MotionEvent.ACTION_CANCEL, 0, 0, 0);
+            super.dispatchTouchEvent(cancel);
+            cancel.recycle();
+        }
+    }
+
+    /** Logs to the LSPosed module log with where the call came from (kept for diagnosing lost tiles). */
+    static void trace(String message) {
+        StringBuilder where = new StringBuilder();
+        StackTraceElement[] stack = new Throwable().getStackTrace();
+        for (int i = 1; i < Math.min(stack.length, 9); i++) {
+            where.append(" < ").append(stack[i].getClassName().replaceAll(".*\\.", "")).append('.')
+                    .append(stack[i].getMethodName()).append(':').append(stack[i].getLineNumber());
+        }
+        ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                message + where, null);
+    }
+
     void addTile(String id, Map<String, NativeTile> stock) {
         if (!ids.contains(id)) ids.add(id);
         refresh(stock);
     }
 
     private void remove(String id) {
+        // Either slider removes the brightness and volume card it belongs to.
+        if (id.startsWith(SystemControls.SLIDER_SPEC + "/")) id = SystemControls.SLIDER_SPEC;
+        trace("Rail panel: remove " + id + " from " + ids);
         if (!ids.remove(id)) return;
         save.accept(ids());
         refresh(available);

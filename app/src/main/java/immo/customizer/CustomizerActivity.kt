@@ -474,6 +474,7 @@ open class CustomizerActivity : WidgetActivity() {
                     var cascade by rememberSaveable { mutableIntStateOf(PanelSettings.configuredCascade(this@CustomizerActivity)) }
                     var wideFolders by rememberSaveable { mutableStateOf(PanelSettings.configuredWideFolders(this@CustomizerActivity)) }
                     var whiteWideTiles by rememberSaveable { mutableStateOf(PanelSettings.configuredWhiteWideTiles(this@CustomizerActivity)) }
+                    var lockScreenActions by rememberSaveable { mutableStateOf(PanelSettings.configuredLockScreenActions(this@CustomizerActivity)) }
                     var pageRail by rememberSaveable { mutableStateOf(PanelSettings.configuredPageRail(this@CustomizerActivity)) }
                     var railIcons by remember { mutableStateOf(PanelSettings.configuredRailIcons(this@CustomizerActivity)) }
                     SettingsGroup(colors) {
@@ -499,6 +500,16 @@ open class CustomizerActivity : WidgetActivity() {
                             whiteWideTiles = checked
                             saveSetting({ PanelSettings.setWhiteWideTiles(applicationContext, checked) }) {
                                 if (whiteWideTiles == checked) whiteWideTiles = PanelSettings.configuredWhiteWideTiles(applicationContext)
+                            }
+                        }
+                        SettingsDivider(colors)
+                        SettingsToggle(stringResource(R.string.grid_lock_screen_actions),
+                            stringResource(R.string.grid_lock_screen_actions_help), lockScreenActions) { checked ->
+                            lockScreenActions = checked
+                            saveSetting({ PanelSettings.setLockScreenActions(applicationContext, checked) }) {
+                                if (lockScreenActions == checked) {
+                                    lockScreenActions = PanelSettings.configuredLockScreenActions(applicationContext)
+                                }
                             }
                         }
                     }

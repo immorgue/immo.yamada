@@ -42,6 +42,16 @@ public final class ControlCentreModule extends XposedModule {
         }
     }
 
+    /**
+     * Hooks {@code method} after the module has loaded (e.g. a list class found only when the catalog opens).
+     * LSPosed hands the handle back as an old hook handle on hot reload, where it is unhooked with the rest.
+     */
+    static HookHandle hookAtRuntime(Method method, io.github.libxposed.api.XposedInterface.Hooker hooker) {
+        ControlCentreModule module = instance;
+        if (module == null) throw new IllegalStateException("Control centre module is not loaded");
+        return module.hook(method).intercept(hooker);
+    }
+
     @Override public void onModuleLoaded(ModuleLoadedParam param) {
         process = param.getProcessName();
         instance = this;
@@ -254,6 +264,15 @@ public final class ControlCentreModule extends XposedModule {
                             }
                         } catch (ReflectiveOperationException | RuntimeException unavailable) {
                             log(Log.WARN, TAG, "Rail catalog routing failed", unavailable);
+                        }
+                    }
+                }
+                if (add.isInstance(request)) {
+                    // A tile added to the main panel: the stock catalog gives no feedback for it on this build.
+                    for (PanelSession session : sessions.values()) {
+                        if (session.usesUnifiedCatalog(chain.getThisObject())) {
+                            session.mainCatalogAdded();
+                            break;
                         }
                     }
                 }
