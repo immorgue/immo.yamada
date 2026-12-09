@@ -4433,7 +4433,10 @@ final class TileGrid extends ViewGroup {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 // Folder members keep no press scale, as before: it fought the lift when a member was taken out.
-                pressDown = !editing && !inFolderPanel && openFolder == null && !keyguardBlocks(source);
+                // No press scale on stock plug-in cards (My Devices): the stock press is a view animation kept after
+                // it ends (fillAfter), and with it the card was clipped to its cell and its right side went square.
+                pressDown = !editing && !inFolderPanel && openFolder == null && !keyguardBlocks(source)
+                        && !(source instanceof NativePluginTile);
                 if (pressDown) pressFeedback(true);
             } else if (pressDown && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
                 pressDown = false;
@@ -4463,6 +4466,11 @@ final class TileGrid extends ViewGroup {
                 MotionEvent event = MotionEvent.obtain(0, 0, down ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP, 0, 0, 0);
                 try {
                     press.onTouch(target, event);
+                    if (!down) {
+                        // The stock press leaves its finished animation on the view (fillAfter); take it off once
+                        // the tile is back at full size so nothing keeps drawing through it.
+                        target.postDelayed(() -> { if (!pressDown) target.clearAnimation(); }, 450);
+                    }
                     return;
                 } catch (RuntimeException failed) {
                     press = null;
