@@ -139,6 +139,39 @@ final class TileGrid extends ViewGroup {
     /** The stock detail transition's curves: folders open and close like a stock tile's detail page. */
     private final StockMotion.Detail folderDetail;
     private final ClassLoader stockClasses;
+    private static final android.view.animation.PathInterpolator PRESS_CURVE =
+            new android.view.animation.PathInterpolator(.4f, 0f, .2f, 1f);
+    private java.lang.reflect.Constructor<?> stockPressType;
+    private boolean stockPressTried;
+
+    private static void moduleLog(int priority, String message) {
+        ControlCentreModule.moduleLog(priority, ControlCentreModule.TAG, message, null);
+    }
+
+    private static void moduleLog(int priority, String message, Throwable error) {
+        ControlCentreModule.moduleLog(priority, ControlCentreModule.TAG, message, error);
+    }
+
+    /** A new stock QsTilePressFeedback (a View.OnTouchListener) scaling {@code target}, or null. */
+    private View.OnTouchListener stockPress(View target) {
+        if (!stockPressTried) {
+            stockPressTried = true;
+            try {
+                stockPressType = stockClasses.loadClass("com.oplus.systemui.qs.base.tile.PressFeedbackHelper$QsTilePressFeedback")
+                        .getConstructor(View.class);
+                moduleLog(android.util.Log.INFO, "Tile press: using SystemUI PressFeedbackHelper.QsTilePressFeedback");
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                moduleLog(android.util.Log.WARN, "Tile press: stock feedback unavailable, using 0.92 scale", unavailable);
+            }
+        }
+        if (stockPressType == null) return null;
+        try {
+            return (View.OnTouchListener) stockPressType.newInstance(target);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
+            moduleLog(android.util.Log.WARN, "Tile press: unable to make the stock feedback", failed);
+            return null;
+        }
+    }
     private FolderPanel openFolder;
     private boolean wideFolders;
     private boolean whiteWideTiles;
@@ -4285,6 +4318,59 @@ final class TileGrid extends ViewGroup {
                 tile.layoutCompactSurface(compactSurface, material.getWidth(), bodyHeight, radius);
             }
             grip.followCorner(Math.max(dp(2), corner));
+        }
+
+        /** SystemUI's own tile press (PressFeedbackHelper.QsTilePressFeedback) on this tile's surface. */
+        private View.OnTouchListener press;
+        private int pressWidth, pressHeight;
+        private boolean pressDown;
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                pressDown = !editing && inFolderPanel == (openFolder != null) && !keyguardBlocks(source);
+                if (pressDown) pressFeedback(true);
+            } else if (pressDown && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                pressDown = false;
+                pressFeedback(false);
+            }
+            return super.dispatchTouchEvent(event);
+        }
+
+        void cancelPress() {
+            if (!pressDown) return;
+            pressDown = false;
+            pressFeedback(false);
+        }
+
+        private void pressFeedback(boolean down) {
+            View target = material;
+            if (press == null || pressWidth != target.getWidth() || pressHeight != target.getHeight()) {
+                if (!down) {
+                    target.animate().scaleX(1).scaleY(1).setDuration(340).setInterpolator(PRESS_CURVE).start();
+                    return;
+                }
+                press = stockPress(target);
+                pressWidth = target.getWidth();
+                pressHeight = target.getHeight();
+            }
+            if (press != null) {
+                MotionEvent event = MotionEvent.obtain(0, 0, down ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP, 0, 0, 0);
+                try {
+                    press.onTouch(target, event);
+                    return;
+                } catch (RuntimeException failed) {
+                    press = null;
+                    moduleLog(android.util.Log.WARN, "Tile press: stock feedback failed, using the fallback", failed);
+                } finally {
+                    event.recycle();
+                }
+            }
+            // The stock values when the stock helper is missing: 0.92 in 200 ms, back in 340 ms.
+            target.setPivotX(target.getWidth() / 2f);
+            target.setPivotY(target.getHeight() / 2f);
+            float scale = down ? .92f : 1f;
+            target.animate().scaleX(scale).scaleY(scale).setDuration(down ? 200 : 340).setInterpolator(PRESS_CURVE).start();
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
