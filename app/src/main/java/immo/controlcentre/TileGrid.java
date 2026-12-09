@@ -139,6 +139,8 @@ final class TileGrid extends ViewGroup {
     /** The stock detail transition's curves: folders open and close like a stock tile's detail page. */
     private final StockMotion.Detail folderDetail;
     private final ClassLoader stockClasses;
+    /** The stock editor's PressAnim values: pressed 920/1000, lifted 1100/1000. */
+    private static final float DRAG_PRESS_SCALE = .92f, DRAG_LIFT_SCALE = 1.1f;
     private static final android.view.animation.PathInterpolator PRESS_CURVE =
             new android.view.animation.PathInterpolator(.4f, 0f, .2f, 1f);
     private java.lang.reflect.Constructor<?> stockPressType;
@@ -849,6 +851,9 @@ final class TileGrid extends ViewGroup {
         lockGesture(true);
         if (resizing || removing) {
             view.setTranslationZ(dp(8));
+        } else {
+            // The stock editor's press: the tile under the finger sinks to 0.92 before it is lifted.
+            view.animateDragScale(DRAG_PRESS_SCALE);
         }
         view.invalidate();
         if (resizing) {
@@ -933,7 +938,7 @@ final class TileGrid extends ViewGroup {
                     moving = true;
                     view.updateTileName();
                     view.setTranslationZ(dp(8));
-                    view.animateDragScale(1.08f);
+                    view.animateDragScale(DRAG_LIFT_SCALE);
                     // The stock editor hides the "−" while a tile is carried and shows it again after the drop.
                     view.removeHandle.animate().alpha(0).setDuration(120).start();
                     StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
@@ -1889,7 +1894,7 @@ final class TileGrid extends ViewGroup {
             member.setTranslationZ(dp(10));
             member.setPivotX(width / 2f);
             member.setPivotY(height / 2f);
-            member.animateDragScale(1.08f);
+            member.animateDragScale(DRAG_LIFT_SCALE);
             moveMember(x, y);
             StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
         }
@@ -2091,8 +2096,7 @@ final class TileGrid extends ViewGroup {
         private void resetMemberTransform(TileView member) {
             member.folderWideProgress = 1;
             member.pageContent.animate().cancel();
-            member.pageContent.setScaleX(1);
-            member.pageContent.setScaleY(1);
+            member.resetDragScale();
             member.setTranslationX(0);
             member.setTranslationY(0);
             member.setTranslationZ(0);
@@ -2593,8 +2597,9 @@ final class TileGrid extends ViewGroup {
         }
         view.grip.setDragging(false);
         if (resizing) view.finishResizeVisual();
+        // Back to full size after the stock press (0.92) or the lift (1.1), on the same stock spring.
+        if (!resizing) view.animateDragScale(1f);
         if (moving) {
-            view.animateDragScale(1f);
             view.removeHandle.animate().alpha(1).setDuration(160).start();
         }
         view.setTranslationZ(0);
@@ -4234,8 +4239,26 @@ final class TileGrid extends ViewGroup {
             }
         }
 
+        /** The carried tile's scale on SystemUI's drag press spring (拖拽按压), as the stock editor's PressAnim. */
+        private FolderSpring dragScale;
+
         void animateDragScale(float scale) {
-            pageContent.animate().scaleX(scale).scaleY(scale).setDuration(140).start();
+            if (dragScale == null) {
+                StockMotion.Spring press = StockMotion.qsSpring(stockClasses, StockMotion.DRAG_PRESS, 0f, .25f);
+                dragScale = new FolderSpring(folderSpring, press, value -> {
+                    pageContent.setScaleX(value);
+                    pageContent.setScaleY(value);
+                }, () -> { });
+                dragScale.jumpTo(pageContent.getScaleX());
+            }
+            pageContent.animate().cancel();
+            dragScale.animateTo(scale);
+        }
+
+        void resetDragScale() {
+            if (dragScale != null) dragScale.jumpTo(1);
+            pageContent.setScaleX(1);
+            pageContent.setScaleY(1);
         }
 
         private void layoutAt(float left, float top, float right, float bottom) {
