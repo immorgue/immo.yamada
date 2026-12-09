@@ -31,13 +31,19 @@ final class StockExpandedPlayer extends FrameLayout {
         private final Method blurOverlay, blurProgress;
         private final Object mediaPlayerData;
         private final Class<?> clickListener;
+        private final Class<?> dialogType, compactType;
         private Object dialogController;
+
+        /** SystemUI's media dialog controller has been seen, so the stock card can be made. */
+        boolean ready() { return dialogController != null; }
 
         Api(ClassLoader loader) throws ReflectiveOperationException {
             Class<?> adapter = loader.loadClass(MEDIA + "OplusMediaViewPagerAdapter");
             Class<?> holder = loader.loadClass(adapter.getName() + "$OplusMediaViewHolder");
             Class<?> dialog = loader.loadClass(MEDIA + "OplusQsMediaDialogController");
             Class<?> compact = loader.loadClass(MEDIA + "OplusQsMediaPanelViewController");
+            dialogType = dialog;
+            compactType = compact;
             factory = ControlCentreModule.field(dialog, "seekBarViewModelFactory");
             scope = ControlCentreModule.field(dialog, "scope");
             dialogControllerConstructor = dialog.getConstructors()[0];
@@ -81,6 +87,39 @@ final class StockExpandedPlayer extends FrameLayout {
                 dialogController = compactDialogController.get(chain.getThisObject());
                 return chain.proceed();
             }));
+            // Both are made once, early, and the compact panel may be attached before these hooks exist (a
+            // SystemUI started with the module already in place, or a hot reload): then neither hook above
+            // fires and the rail fell back to the drawn player for good (12-09 logs). Any later call on either
+            // controller hands the dialog controller over too.
+            int watched = 0;
+            for (Class<?> type : new Class<?>[]{dialogType, compactType}) {
+                for (Method method : type.getDeclaredMethods()) {
+                    if (java.lang.reflect.Modifier.isStatic(method.getModifiers())
+                            || java.lang.reflect.Modifier.isAbstract(method.getModifiers())
+                            || method.isSynthetic() || method.isBridge() || method.equals(compactAttached)) continue;
+                    boolean isDialog = type == dialogType;
+                    try {
+                        hooks.add(module.hook(method).intercept(chain -> {
+                            if (dialogController == null) {
+                                Object self = chain.getThisObject();
+                                Object found = isDialog ? self : compactDialogController.get(self);
+                                if (found != null) {
+                                    dialogController = found;
+                                    ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                                            "Rail media: SystemUI media dialog controller found through "
+                                                    + type.getSimpleName() + "." + method.getName(), null);
+                                }
+                            }
+                            return chain.proceed();
+                        }));
+                        watched++;
+                    } catch (RuntimeException | LinkageError unhookable) {
+                        // Some methods cannot be hooked; the others are enough.
+                    }
+                }
+            }
+            ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                    "Rail media: watching " + watched + " media controller methods for the stock card", null);
         }
 
         private String lastChoice;
@@ -129,7 +168,11 @@ final class StockExpandedPlayer extends FrameLayout {
     private final Runnable refresh = this::refreshMedia;
 
     static StockExpandedPlayer create(Api api, Context context) {
-        if (api == null || api.dialogController == null) return null;
+        if (api == null || api.dialogController == null) {
+            ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG, "Rail media: stock card not made ("
+                    + (api == null ? "no expanded card API" : "SystemUI media dialog controller not seen yet") + ")", null);
+            return null;
+        }
         StockExpandedPlayer player = null;
         try {
             player = new StockExpandedPlayer(api, context);
