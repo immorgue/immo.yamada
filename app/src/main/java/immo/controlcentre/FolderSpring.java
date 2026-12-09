@@ -109,6 +109,13 @@ final class FolderSpring {
 
     void animateTo(float target) {
         if (api != null) {
+            // A timed stock-detail motion (animateDetail) may still be running, as when a member is dragged out
+            // right after the folder opened. Left running, it kept drawing its own frames against the spring's,
+            // and the folder and the dragged tile flickered between the two positions (리노's video). Take over
+            // from where it is now.
+            ValueAnimator timed = fallback;
+            fallback = null;
+            if (timed != null) timed.cancel();
             try {
                 if (animation == null) startNative();
                 api.animate().invoke(animation, target);

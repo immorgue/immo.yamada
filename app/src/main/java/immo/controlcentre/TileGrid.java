@@ -3378,7 +3378,12 @@ final class TileGrid extends ViewGroup {
             float sideMargin = tapSwitching ? 0f : margin;
             canvas.clipRect(getScrollX() - sideMargin, -margin, getScrollX() + width + sideMargin, viewport + margin);
             boolean stockCard = view instanceof RailMediaPanel media && media.usesStockCard();
-            if (stockCard && shrink <= 0 && alpha >= 1) {
+            if (stockCard && tapSwitching && shrink <= 0) {
+                // A rail tap into or out of the media panel fades through the shade (involvesNativeMedia). Drawn
+                // into a layer, the card's glass had nothing to sample and only its title and buttons showed,
+                // as a ghost over the shade (리노's video). Fade the whole card, glass included, as 1.0.149 did.
+                view.setTransitionAlpha(alpha);
+            } else if (stockCard && shrink <= 0 && alpha >= 1) {
                 // At rest the stock card's glass samples what is behind it, as on the stock player.
                 view.setTransitionAlpha(1f);
             } else if (stockCard) {

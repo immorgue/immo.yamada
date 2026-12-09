@@ -632,7 +632,10 @@ final class StockExpandedPlayer extends FrameLayout {
         host.setVisibility(VISIBLE);
         moduleLog(Log.INFO, "Rail media: output page opens after " + waited + " ms (" + rows + " rows, "
                 + detail.getWidth() + "x" + height + (nextSteady >= 2 ? ", settled" : ", not settled") + ")", null);
-        if (!stockShowOutput(detail)) animateOutput(true, null);
+        // DetailAnimationManager's ghost transition showed the page as an empty glass box while it grew and
+        // filled it only at the end (리노's videos, twice). The page now grows out of the card with its rows
+        // visible all the way, on DetailAnimationManager's own curve and timing (StockMotion.detail).
+        animateOutput(true, null);
     }
 
     /** Rows in the first list inside the stock page (its device list), or 0 while it is still empty. */
@@ -756,8 +759,9 @@ final class StockExpandedPlayer extends FrameLayout {
             if (end != null) end.run();
             return;
         }
-        android.view.animation.Interpolator ease = new android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f);
-        long duration = 350;
+        StockMotion.Detail detail = StockMotion.detail(api.clickListener.getClassLoader());
+        android.animation.TimeInterpolator ease = opening ? detail.enter() : detail.exit();
+        long duration = opening ? detail.enterMs() : detail.exitMs();
         for (int i = 0; i < getChildCount(); i++) {
             View child = getChildAt(i);
             if (child == outputPage) continue;
