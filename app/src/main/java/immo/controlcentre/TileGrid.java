@@ -936,7 +936,7 @@ final class TileGrid extends ViewGroup {
                     view.animateDragScale(1.08f);
                     // The stock editor hides the "−" while a tile is carried and shows it again after the drop.
                     view.removeHandle.animate().alpha(0).setDuration(120).start();
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
                 }
                 dragDx = dx;
                 dragDy = dy;
@@ -1024,7 +1024,7 @@ final class TileGrid extends ViewGroup {
             resizeTargetLayout = requested.equals(origin) ? null : resizeChoices.get(requested);
             snap = requested;
             if (requested.equals(view.source.allowedSize(requested))) {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
             }
         }
     }
@@ -1225,7 +1225,7 @@ final class TileGrid extends ViewGroup {
         presentedFolderTarget = folderHover;
         presentedFolderDrag = gesture;
         animateFolderHover(1);
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
     }
 
     private void clearFolderHover() {
@@ -1891,7 +1891,7 @@ final class TileGrid extends ViewGroup {
             member.setPivotY(height / 2f);
             member.animateDragScale(1.08f);
             moveMember(x, y);
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
         }
 
         private void moveMember(float x, float y) {
@@ -1995,7 +1995,7 @@ final class TileGrid extends ViewGroup {
             int next = pager.currentPage() + edgeDirection;
             if (next >= 0 && next < pageCount && !pager.isSettlingPage()) {
                 pager.showPage(next, true);
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
                 // The folded folder stays on its own page: it must not ride along over the next one.
                 card.setVisibility(INVISIBLE);
                 backdrop.setVisibility(INVISIBLE);

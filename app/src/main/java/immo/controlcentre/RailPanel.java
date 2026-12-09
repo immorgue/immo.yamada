@@ -351,7 +351,7 @@ final class RailPanel extends FrameLayout {
             nameParams.topMargin = Math.round(6 * density);
             cell.addView(name, nameParams);
             cell.setOnClickListener(view -> {
-                view.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+                StockHaptics.perform(view, android.view.HapticFeedbackConstants.CONTEXT_CLICK);
                 if (!ids.contains(id)) ids.add(id);
                 save.accept(ids());
                 refresh(available);
