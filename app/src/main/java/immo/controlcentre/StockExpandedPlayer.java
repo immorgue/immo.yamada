@@ -683,9 +683,9 @@ final class StockExpandedPlayer extends FrameLayout {
             if (detail.getParent() == null) {
                 FrameLayout pageHost = host;
                 pageHost.addView(detail, new LayoutParams(stockPageWidth(), -2, android.view.Gravity.CENTER));
-                // Where the stock window puts its output page (리노's screenshots, 12-09): 1104 px wide, centred on
-                // the screen, not on the card. The stock page sets its own width again (880 px) after it is added,
-                // so the width is put back whenever it changes, and the page is moved to the screen's middle.
+                // As wide as the stock window's output page (리노's screenshots, 12-09): 1104 px, centred on the
+                // rail media panel (리노 wants it there, not on the screen's middle). The stock page sets its own
+                // width again (880 px) after it is added, so the width is put back whenever it changes.
                 detail.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
                     @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
                         if (outputDetail != v) {
@@ -701,15 +701,6 @@ final class StockExpandedPlayer extends FrameLayout {
                             params.width = wanted;
                             v.setLayoutParams(params);
                             return;
-                        }
-                        int[] at = new int[2];
-                        pageHost.getLocationOnScreen(at);
-                        int screen = pageHost.getRootView().getHeight();
-                        float shift = screen / 2f - (at[1] + (t + b) / 2f);
-                        if (Math.abs(v.getTranslationY() - shift) > 1) {
-                            v.setTranslationY(shift);
-                            moduleLog(Log.INFO, "Rail media: output page " + (r - l) + "x" + (b - t)
-                                    + " centred on the screen (moved " + Math.round(shift) + " px)", null);
                         }
                     }
                 });
