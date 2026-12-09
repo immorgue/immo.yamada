@@ -139,6 +139,27 @@ final class TileGrid extends ViewGroup {
     /** The stock detail transition's curves: folders open and close like a stock tile's detail page. */
     private final StockMotion.Detail folderDetail;
     private final ClassLoader stockClasses;
+    private android.graphics.drawable.Drawable removeIcon;
+    private boolean removeIconTried;
+    private int removeIconSize;
+
+    /** SystemUI's editor remove badge (DeformationFrameLayout's remove_icon_view image), or null. */
+    private android.graphics.drawable.Drawable stockRemoveIcon() {
+        if (removeIconTried) return removeIcon;
+        removeIconTried = true;
+        int id = stockResource("oplus_ic_qs_customizer_remove", "drawable");
+        try {
+            removeIcon = id == 0 ? null : getResources().getDrawable(id, getContext().getTheme());
+        } catch (RuntimeException unavailable) {
+            removeIcon = null;
+        }
+        removeIconSize = stockDimension("qs_edit_tile_add_remove_icon_size", 20);
+        moduleLog(android.util.Log.INFO, removeIcon == null
+                ? "Edit remove badge: stock drawable missing, drawing our own"
+                : "Edit remove badge: stock oplus_ic_qs_customizer_remove, " + removeIconSize + " px");
+        return removeIcon;
+    }
+
     /** The stock editor's PressAnim values: pressed 920/1000, lifted 1100/1000. */
     private static final float DRAG_PRESS_SCALE = .92f, DRAG_LIFT_SCALE = 1.1f;
     private static final android.view.animation.PathInterpolator PRESS_CURVE =
@@ -4730,6 +4751,15 @@ final class TileGrid extends ViewGroup {
 
         private void drawRemoveHandle(Canvas canvas) {
             if (!source.removable()) return;
+            android.graphics.drawable.Drawable stock = stockRemoveIcon();
+            if (stock != null) {
+                // SystemUI's own editor "−" (oplus_ic_qs_customizer_remove at qs_edit_tile_add_remove_icon_size),
+                // centred where the touch target is.
+                int half = removeIconSize / 2;
+                stock.setBounds(dp(10) - half, dp(10) - half, dp(10) - half + removeIconSize, dp(10) - half + removeIconSize);
+                stock.draw(canvas);
+                return;
+            }
             paint.setColor(0xffe6edf9);
             canvas.drawCircle(dp(10), dp(10), dp(9), paint);
             paint.setColor(0xff304258);
