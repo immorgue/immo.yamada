@@ -136,8 +136,6 @@ final class TileGrid extends ViewGroup {
     private float folderHoverProgress;
     private final FrameLayout folderHost;
     private final FolderSpring.Api folderSpring;
-    /** The stock detail transition's curves: folders open and close like a stock tile's detail page. */
-    private final StockMotion.Detail folderDetail;
     private final ClassLoader stockClasses;
     private android.graphics.drawable.Drawable removeIcon;
     private boolean removeIconTried;
@@ -255,7 +253,6 @@ final class TileGrid extends ViewGroup {
         this.preferences = preferences;
         this.folderHost = folderHost;
         folderSpring = FolderSpring.Api.resolve(stockLoader);
-        folderDetail = StockMotion.detail(stockLoader);
         stockClasses = stockLoader;
         folders = preferences.folders();
         this.remove = remove;
@@ -1707,7 +1704,7 @@ final class TileGrid extends ViewGroup {
                 if (preview == null) closedRadius = Math.min(anchor.width(), anchor.height()) * .225f;
                 folder.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 drawProgress(0);
-                post(() -> { if (openFolder == this && !closing) motion.animateDetail(1, folderDetail); });
+                post(() -> { if (openFolder == this && !closing) motion.animateTo(1); });
             } else {
                 if (!previousCells.isEmpty() && sizeAnimation == null && !closing) animateReflow();
                 drawProgress(progress);
@@ -1915,7 +1912,8 @@ final class TileGrid extends ViewGroup {
             member.setTranslationZ(dp(10));
             member.setPivotX(width / 2f);
             member.setPivotY(height / 2f);
-            member.animateDragScale(DRAG_LIFT_SCALE);
+            // As before the stock swap: folder members lift to 1.08 on a plain 140 ms scale.
+            member.animateDragScale(1.08f);
             moveMember(x, y);
             StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
         }
@@ -2117,7 +2115,8 @@ final class TileGrid extends ViewGroup {
         private void resetMemberTransform(TileView member) {
             member.folderWideProgress = 1;
             member.pageContent.animate().cancel();
-            member.resetDragScale();
+            member.pageContent.setScaleX(1);
+            member.pageContent.setScaleY(1);
             member.setTranslationX(0);
             member.setTranslationY(0);
             member.setTranslationZ(0);
@@ -2132,7 +2131,7 @@ final class TileGrid extends ViewGroup {
             if (closing || removingCell != null || !previousCells.isEmpty()) return;
             returnMember(-1);
             closing = true;
-            motion.animateDetail(0, folderDetail);
+            motion.animateTo(0);
         }
 
         @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -4346,26 +4345,12 @@ final class TileGrid extends ViewGroup {
             }
         }
 
-        /** The carried tile's scale on SystemUI's drag press spring (拖拽按压), as the stock editor's PressAnim. */
-        private FolderSpring dragScale;
-
+        /**
+         * The carried tile's scale: the stock editor's values (press 0.92, lift 1.1) on the plain 140 ms scale
+         * used before. The stock drag spring made folder members flicker when taken out (2026-12-09).
+         */
         void animateDragScale(float scale) {
-            if (dragScale == null) {
-                StockMotion.Spring press = StockMotion.qsSpring(stockClasses, StockMotion.DRAG_PRESS, 0f, .25f);
-                dragScale = new FolderSpring(folderSpring, press, value -> {
-                    pageContent.setScaleX(value);
-                    pageContent.setScaleY(value);
-                }, () -> { });
-                dragScale.jumpTo(pageContent.getScaleX());
-            }
-            pageContent.animate().cancel();
-            dragScale.animateTo(scale);
-        }
-
-        void resetDragScale() {
-            if (dragScale != null) dragScale.jumpTo(1);
-            pageContent.setScaleX(1);
-            pageContent.setScaleY(1);
+            pageContent.animate().scaleX(scale).scaleY(scale).setDuration(140).start();
         }
 
         private void layoutAt(float left, float top, float right, float bottom) {
@@ -4458,7 +4443,8 @@ final class TileGrid extends ViewGroup {
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                pressDown = !editing && inFolderPanel == (openFolder != null) && !keyguardBlocks(source);
+                // Folder members keep no press scale, as before: it fought the lift when a member was taken out.
+                pressDown = !editing && !inFolderPanel && openFolder == null && !keyguardBlocks(source);
                 if (pressDown) pressFeedback(true);
             } else if (pressDown && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
                 pressDown = false;
