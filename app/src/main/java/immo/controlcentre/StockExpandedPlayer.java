@@ -890,7 +890,8 @@ final class StockExpandedPlayer extends FrameLayout {
             View child = getChildAt(i);
             if (child == host) continue;
             child.animate().cancel();
-            child.animate().alpha(opening ? 0f : 1f).setDuration(opening ? 200 : duration).setInterpolator(ease).start();
+            // Closing, the card comes back in the step below, once the frame is nearly its size.
+            if (opening) child.animate().alpha(0f).setDuration(200).setInterpolator(ease).start();
         }
         Runnable morph = () -> {
             if (outputAnimator != null) outputAnimator.cancel();
@@ -925,6 +926,10 @@ final class StockExpandedPlayer extends FrameLayout {
                 // The card under the page shows only inside the moving frame: closing, its top and bottom come
                 // back with the frame's edges instead of the whole card appearing over it at once.
                 for (View card : cards) {
+                    // Closing: the card shows only near the end, when the frame is almost the card's size. Earlier,
+                    // the card's own rounded top corners showed in the square clip outside the page's rounded
+                    // corners, as two marks at the top left and right (리노, 12-09).
+                    if (!opening) card.setAlpha(Math.max(0f, Math.min(1f, (t - .7f) / .3f)));
                     if (card.getWidth() > 0) card.setClipBounds(new android.graphics.Rect(0, top + shift - card.getTop(), card.getWidth(), bottom + shift - card.getTop()));
                 }
                 // The glass comes in quickly over the card (whose controls fade out under it) and leaves at the end
@@ -943,7 +948,10 @@ final class StockExpandedPlayer extends FrameLayout {
                     if (outputAnimator == animator) outputAnimator = null;
                     page.setAlpha(1f);
                     for (View row : rows) row.setAlpha(1f);
-                    for (View card : cards) card.setClipBounds(null);
+                    for (View card : cards) {
+                        card.setClipBounds(null);
+                        if (!opening) card.setAlpha(1f);
+                    }
                     page.requestLayout();
                     if (!cancelled && end != null) end.run();
                 }

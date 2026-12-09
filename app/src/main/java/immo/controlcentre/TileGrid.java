@@ -2967,6 +2967,8 @@ final class TileGrid extends ViewGroup {
         private View mediaPage, showingView;
         /** Told whenever the panel on screen changes. */
         Runnable panelChanged;
+        /** Told as soon as the rail heads for a panel (before it shows), with that panel's view or null for a grid page. */
+        java.util.function.Consumer<View> panelTargeted;
         private final List<View> panelViews = new ArrayList<>();
         private boolean stackMode, stackDrawing, tapSwitching;
         private float stackScale = 1, stackPosition;
@@ -3132,6 +3134,9 @@ final class TileGrid extends ViewGroup {
             toPanel = panel;
             swapDirection = toPanel >= fromPanel ? 1 : -1;
             stackPosition = panel;
+            // Plug-in cards (My Devices) take their size from the panel on screen: let the coming panel size them
+            // now, or its card showed at the other panel's size and grew once it had arrived (리노, 12-09).
+            if (panelTargeted != null) panelTargeted.accept(viewOfPanel(panel));
             ValueAnimator previous = swapAnimator;
             swapAnimator = ValueAnimator.ofFloat(0, 1);
             if (previous != null) previous.cancel();
