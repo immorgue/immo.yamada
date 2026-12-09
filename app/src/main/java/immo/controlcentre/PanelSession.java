@@ -231,7 +231,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
                     || PanelSettings.CASCADE.equals(key)
                     || PanelSettings.APPEARANCE.equals(key) || PanelSettings.WIDE_FOLDERS.equals(key)
                     || PanelSettings.WHITE_WIDE_TILES.equals(key) || PanelSettings.LOCK_SCREEN_ACTIONS.equals(key)
-                    || PanelSettings.PAGE_RAIL.equals(key)
+                    || PanelSettings.PAGE_RAIL.equals(key) || PanelSettings.STOCK_PAGE_DOTS.equals(key)
                     || PanelSettings.PAGE_RAIL_ICONS.equals(key)) {
                 root.post(applySettings);
             }
@@ -256,6 +256,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             grid.setWhiteWideTiles(whiteWideTiles);
             railEnabled = settings.getBoolean(PanelSettings.PAGE_RAIL, false);
             rail.setIcons(PanelSettings.readRailIcons(settings));
+            scroll.setStockDots(settings.getBoolean(PanelSettings.STOCK_PAGE_DOTS, false));
         } catch (RuntimeException error) {
             Log.w(ControlCentreModule.TAG, "Unable to read the grid setting", error);
         }
@@ -980,9 +981,9 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
      * (catalog entries may have it off). CONFIRM, used before, gave no vibration on 리노's ColorOS build.
      */
     private void catalogHaptic(View view) {
-        boolean done = view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY,
+        boolean done = StockHaptics.perform(view, android.view.HapticFeedbackConstants.VIRTUAL_KEY,
                 android.view.HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
-        if (!done) done = root.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY,
+        if (!done) done = StockHaptics.perform(root, android.view.HapticFeedbackConstants.VIRTUAL_KEY,
                 android.view.HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
         catalogLog("Rail catalog: haptic " + (done ? "played" : "refused"));
     }
@@ -1128,8 +1129,15 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     }
 
     boolean wantsGridSwipe(MotionEvent event) {
-        return active && (railMounted && rail.ownsGesture(event)
-                || grid.hasFolderTouch(event) || scroll.wantsPageSwipe(event) || railPanelWantsSwipe(event));
+        return active && (railMounted && !railOutputHidden && rail.ownsGesture(event)
+                || grid.hasFolderTouch(event) || scroll.wantsPageSwipe(event) || railPanelWantsSwipe(event)
+                || railMediaSlides());
+    }
+
+    /** A drag on the media panel's seek or volume bar: neither the shade nor its pager may take it. */
+    private boolean railMediaSlides() {
+        return railMounted && railMedia != null && railMedia.dragsSlider() && scroll.showsPanelView()
+                && scroll.viewOfPanel(scroll.currentPanel()) == railMedia;
     }
 
     /** The extra rail panel on screen turns its own pages: the stock shade pager must leave that slide alone. */
@@ -1384,7 +1392,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
         }
         // Follow the grid through the stock opening and closing motion.
         rail.setTranslationY(scroll.getTranslationY());
-        rail.setAlpha(catalogOverPanel ? 0f : railVerticalAlpha);
+        rail.setAlpha(catalogOverPanel || railOutputHidden ? 0f : railVerticalAlpha);
         scroll.setAlpha(scroll.showsPanelView() ? railVerticalAlpha : 1f);
         scroll.setRailShown(true);
         rail.invalidate();
@@ -1393,6 +1401,26 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     }
 
     private float railVerticalAlpha = 1f;
+    private boolean railOutputHidden;
+
+    /**
+     * While the stock media output page shows over the media panel the rail steps aside (리노: it need not
+     * show then), so the page can take the stock size; it comes back when the page closes.
+     */
+    private void hideRailForOutput(boolean hidden) {
+        if (railOutputHidden == hidden) return;
+        railOutputHidden = hidden;
+        rail.animate().cancel();
+        if (hidden) {
+            rail.animate().alpha(0f).setDuration(200)
+                    .withEndAction(() -> { if (railOutputHidden) rail.setVisibility(View.INVISIBLE); }).start();
+        } else {
+            rail.setVisibility(View.VISIBLE);
+            rail.animate().alpha(railVerticalAlpha).setDuration(250).start();
+        }
+        ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                "Rail media: rail " + (hidden ? "hidden" : "shown") + " for the output page", null);
+    }
 
     private boolean stockEditingNow;
     private boolean repairedStockAdd;
@@ -1700,6 +1728,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             StockExpandedPlayer stock = StockExpandedPlayer.create(api.expandedMedia, other.getContext());
             if (stock != null) {
                 railMedia = new RailMediaPanel(root.getContext(), stock, scroll::viewportHeight);
+                railMedia.setOutputShownListener(this::hideRailForOutput);
             } else {
                 RailExpandedPlayer expanded = new RailExpandedPlayer(other.getContext(), grid::mediaArtworkFor);
                 railMedia = new RailMediaPanel(root.getContext(), expanded, scroll::viewportHeight);

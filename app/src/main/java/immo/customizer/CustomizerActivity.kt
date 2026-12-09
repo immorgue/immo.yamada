@@ -477,6 +477,7 @@ open class CustomizerActivity : WidgetActivity() {
                     var lockScreenActions by rememberSaveable { mutableStateOf(PanelSettings.configuredLockScreenActions(this@CustomizerActivity)) }
                     var pageRail by rememberSaveable { mutableStateOf(PanelSettings.configuredPageRail(this@CustomizerActivity)) }
                     var railIcons by remember { mutableStateOf(PanelSettings.configuredRailIcons(this@CustomizerActivity)) }
+                    var stockPageDots by rememberSaveable { mutableStateOf(PanelSettings.configuredStockPageDots(this@CustomizerActivity)) }
                     SettingsGroup(colors) {
                         SettingsToggle(
                             stringResource(R.string.enable_grid), stringResource(R.string.enable_grid_help), gridEnabled,
@@ -519,6 +520,14 @@ open class CustomizerActivity : WidgetActivity() {
                             pageRail = checked
                             saveSetting({ PanelSettings.setPageRail(applicationContext, checked) }) {
                                 if (pageRail == checked) pageRail = PanelSettings.configuredPageRail(applicationContext)
+                            }
+                        }
+                        SettingsDivider(colors)
+                        SettingsToggle(stringResource(R.string.grid_stock_page_dots),
+                            stringResource(R.string.grid_stock_page_dots_help), stockPageDots) { checked ->
+                            stockPageDots = checked
+                            saveSetting({ PanelSettings.setStockPageDots(applicationContext, checked) }) {
+                                if (stockPageDots == checked) stockPageDots = PanelSettings.configuredStockPageDots(applicationContext)
                             }
                         }
                         if (pageRail) {

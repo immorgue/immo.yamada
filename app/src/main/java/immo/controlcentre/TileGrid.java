@@ -136,6 +136,65 @@ final class TileGrid extends ViewGroup {
     private float folderHoverProgress;
     private final FrameLayout folderHost;
     private final FolderSpring.Api folderSpring;
+    /** The stock detail transition's curves: folders open and close like a stock tile's detail page. */
+    private final StockMotion.Detail folderDetail;
+    private final ClassLoader stockClasses;
+    private android.graphics.drawable.Drawable removeIcon;
+    private boolean removeIconTried;
+    private int removeIconSize;
+
+    /** SystemUI's editor remove badge (DeformationFrameLayout's remove_icon_view image), or null. */
+    private android.graphics.drawable.Drawable stockRemoveIcon() {
+        if (removeIconTried) return removeIcon;
+        removeIconTried = true;
+        int id = stockResource("oplus_ic_qs_customizer_remove", "drawable");
+        try {
+            removeIcon = id == 0 ? null : getResources().getDrawable(id, getContext().getTheme());
+        } catch (RuntimeException unavailable) {
+            removeIcon = null;
+        }
+        removeIconSize = stockDimension("qs_edit_tile_add_remove_icon_size", 20);
+        moduleLog(android.util.Log.INFO, removeIcon == null
+                ? "Edit remove badge: stock drawable missing, drawing our own"
+                : "Edit remove badge: stock oplus_ic_qs_customizer_remove, " + removeIconSize + " px");
+        return removeIcon;
+    }
+
+    /** The stock editor's PressAnim values: pressed 920/1000, lifted 1100/1000. */
+    private static final float DRAG_PRESS_SCALE = .92f, DRAG_LIFT_SCALE = 1.1f;
+    private static final android.view.animation.PathInterpolator PRESS_CURVE =
+            new android.view.animation.PathInterpolator(.4f, 0f, .2f, 1f);
+    private java.lang.reflect.Constructor<?> stockPressType;
+    private boolean stockPressTried;
+
+    private static void moduleLog(int priority, String message) {
+        ControlCentreModule.moduleLog(priority, ControlCentreModule.TAG, message, null);
+    }
+
+    private static void moduleLog(int priority, String message, Throwable error) {
+        ControlCentreModule.moduleLog(priority, ControlCentreModule.TAG, message, error);
+    }
+
+    /** A new stock QsTilePressFeedback (a View.OnTouchListener) scaling {@code target}, or null. */
+    private View.OnTouchListener stockPress(View target) {
+        if (!stockPressTried) {
+            stockPressTried = true;
+            try {
+                stockPressType = stockClasses.loadClass("com.oplus.systemui.qs.base.tile.PressFeedbackHelper$QsTilePressFeedback")
+                        .getConstructor(View.class);
+                moduleLog(android.util.Log.INFO, "Tile press: using SystemUI PressFeedbackHelper.QsTilePressFeedback");
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                moduleLog(android.util.Log.WARN, "Tile press: stock feedback unavailable, using 0.92 scale", unavailable);
+            }
+        }
+        if (stockPressType == null) return null;
+        try {
+            return (View.OnTouchListener) stockPressType.newInstance(target);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
+            moduleLog(android.util.Log.WARN, "Tile press: unable to make the stock feedback", failed);
+            return null;
+        }
+    }
     private FolderPanel openFolder;
     private boolean wideFolders;
     private boolean whiteWideTiles;
@@ -196,6 +255,8 @@ final class TileGrid extends ViewGroup {
         this.preferences = preferences;
         this.folderHost = folderHost;
         folderSpring = FolderSpring.Api.resolve(stockLoader);
+        folderDetail = StockMotion.detail(stockLoader);
+        stockClasses = stockLoader;
         folders = preferences.folders();
         this.remove = remove;
         this.isDeviceLocked = isDeviceLocked;
@@ -811,6 +872,9 @@ final class TileGrid extends ViewGroup {
         lockGesture(true);
         if (resizing || removing) {
             view.setTranslationZ(dp(8));
+        } else {
+            // The stock editor's press: the tile under the finger sinks to 0.92 before it is lifted.
+            view.animateDragScale(DRAG_PRESS_SCALE);
         }
         view.invalidate();
         if (resizing) {
@@ -895,10 +959,10 @@ final class TileGrid extends ViewGroup {
                     moving = true;
                     view.updateTileName();
                     view.setTranslationZ(dp(8));
-                    view.animateDragScale(1.08f);
+                    view.animateDragScale(DRAG_LIFT_SCALE);
                     // The stock editor hides the "−" while a tile is carried and shows it again after the drop.
                     view.removeHandle.animate().alpha(0).setDuration(120).start();
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
                 }
                 dragDx = dx;
                 dragDy = dy;
@@ -986,7 +1050,7 @@ final class TileGrid extends ViewGroup {
             resizeTargetLayout = requested.equals(origin) ? null : resizeChoices.get(requested);
             snap = requested;
             if (requested.equals(view.source.allowedSize(requested))) {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
             }
         }
     }
@@ -1187,7 +1251,7 @@ final class TileGrid extends ViewGroup {
         presentedFolderTarget = folderHover;
         presentedFolderDrag = gesture;
         animateFolderHover(1);
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
     }
 
     private void clearFolderHover() {
@@ -1643,7 +1707,7 @@ final class TileGrid extends ViewGroup {
                 if (preview == null) closedRadius = Math.min(anchor.width(), anchor.height()) * .225f;
                 folder.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 drawProgress(0);
-                post(() -> { if (openFolder == this && !closing) motion.animateTo(1); });
+                post(() -> { if (openFolder == this && !closing) motion.animateDetail(1, folderDetail); });
             } else {
                 if (!previousCells.isEmpty() && sizeAnimation == null && !closing) animateReflow();
                 drawProgress(progress);
@@ -1851,9 +1915,9 @@ final class TileGrid extends ViewGroup {
             member.setTranslationZ(dp(10));
             member.setPivotX(width / 2f);
             member.setPivotY(height / 2f);
-            member.animateDragScale(1.08f);
+            member.animateDragScale(DRAG_LIFT_SCALE);
             moveMember(x, y);
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
         }
 
         private void moveMember(float x, float y) {
@@ -1957,7 +2021,7 @@ final class TileGrid extends ViewGroup {
             int next = pager.currentPage() + edgeDirection;
             if (next >= 0 && next < pageCount && !pager.isSettlingPage()) {
                 pager.showPage(next, true);
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
                 // The folded folder stays on its own page: it must not ride along over the next one.
                 card.setVisibility(INVISIBLE);
                 backdrop.setVisibility(INVISIBLE);
@@ -2053,8 +2117,7 @@ final class TileGrid extends ViewGroup {
         private void resetMemberTransform(TileView member) {
             member.folderWideProgress = 1;
             member.pageContent.animate().cancel();
-            member.pageContent.setScaleX(1);
-            member.pageContent.setScaleY(1);
+            member.resetDragScale();
             member.setTranslationX(0);
             member.setTranslationY(0);
             member.setTranslationZ(0);
@@ -2069,7 +2132,7 @@ final class TileGrid extends ViewGroup {
             if (closing || removingCell != null || !previousCells.isEmpty()) return;
             returnMember(-1);
             closing = true;
-            motion.animateTo(0);
+            motion.animateDetail(0, folderDetail);
         }
 
         @Override public boolean dispatchKeyEvent(KeyEvent event) {
@@ -2555,8 +2618,9 @@ final class TileGrid extends ViewGroup {
         }
         view.grip.setDragging(false);
         if (resizing) view.finishResizeVisual();
+        // Back to full size after the stock press (0.92) or the lift (1.1), on the same stock spring.
+        if (!resizing) view.animateDragScale(1f);
         if (moving) {
-            view.animateDragScale(1f);
             view.removeHandle.animate().alpha(1).setDuration(160).start();
         }
         view.setTranslationZ(0);
@@ -2788,6 +2852,85 @@ final class TileGrid extends ViewGroup {
             return getParent() instanceof View panel ? panel.getWidth() : getMeasuredWidth();
         }
 
+        /** SystemUI's page indicator (OplusQSPageIndicator), drawn from here; null until first needed. */
+        private View stockDots;
+        private boolean stockDotsOn, stockDotsTried;
+        private Method stockDotsCount, stockDotsPosition;
+        private int stockDotsShown = -1;
+
+        void setStockDots(boolean on) {
+            if (stockDotsOn == on) return;
+            stockDotsOn = on;
+            ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                    "Page dots: stock OplusQSPageIndicator " + (on ? "on" : "off"), null);
+            invalidate();
+        }
+
+        private View stockDots() {
+            if (stockDotsTried) return stockDots;
+            stockDotsTried = true;
+            if (getChildCount() == 0 || !(getChildAt(0) instanceof TileGrid grid)) {
+                stockDotsTried = false;
+                return null;
+            }
+            try {
+                Class<?> type = grid.stockClasses.loadClass("com.oplus.systemui.qs.base.widget.OplusQSPageIndicator");
+                stockDots = (View) type.getConstructor(Context.class).newInstance(getContext());
+                stockDotsCount = type.getMethod("setDotsCount", int.class);
+                stockDotsPosition = type.getMethod("setCurrentPosition", float.class, int.class);
+                ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                        "Page dots: using SystemUI OplusQSPageIndicator", null);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                stockDots = null;
+                ControlCentreModule.moduleLog(android.util.Log.WARN, ControlCentreModule.TAG,
+                        "Page dots: stock indicator unavailable, keeping the grid's own dots", unavailable);
+            }
+            return stockDots;
+        }
+
+        /**
+         * Draws the stock page dots under the tiles: the grid's pages, or with the rail on, the rail's panels.
+         * Unlike the grid's own dots they stay, as on the stock control centre. False if they can't be drawn.
+         */
+        private boolean drawStockDots(Canvas canvas, boolean moving) {
+            View dots = stockDots();
+            if (dots == null || getWidth() == 0) return false;
+            if (catalogOpen) return true;
+            boolean panels = stackMode && railShown;
+            int count = panels ? panelCount() : grid().pageCount;
+            if (count <= 1) return true;
+            float position = panels ? panelProgress() : getScrollX() / (float) Math.max(1, grid().pageStep);
+            position = Math.max(0, Math.min(count - 1, position));
+            int index = (int) Math.floor(position);
+            try {
+                if (stockDotsShown != count) {
+                    stockDotsCount.invoke(dots, count);
+                    stockDotsShown = count;
+                }
+                stockDotsPosition.invoke(dots, position - index, index);
+            } catch (ReflectiveOperationException | RuntimeException failed) {
+                stockDots = null;
+                ControlCentreModule.moduleLog(android.util.Log.WARN, ControlCentreModule.TAG,
+                        "Page dots: stock indicator failed, back to the grid's own dots", failed);
+                return false;
+            }
+            dots.measure(MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            int w = dots.getMeasuredWidth(), h = dots.getMeasuredHeight();
+            if (dots.getWidth() != w || dots.getHeight() != h) dots.layout(0, 0, w, h);
+            TileGrid.IndicatorPose anchor = grid().indicatorPose(0);
+            TileGrid.IndicatorPose pose = shadeSwipe && !moving ? grid().indicatorPose(page) : anchor;
+            float x = getScrollX() + (getWidth() - w) / 2f + (shadeSwipe ? pose.horizontal() : 0);
+            float y = anchor.bottom() + indicatorSpace(this) * .47f - h / 2f;
+            int save = pose.alpha() < 1
+                    ? canvas.saveLayerAlpha(x, y, x + w, y + h, Math.round(255 * Math.max(0, pose.alpha())))
+                    : canvas.save();
+            canvas.translate(x, y);
+            dots.draw(canvas);
+            canvas.restoreToCount(save);
+            return true;
+        }
+
         static int indicatorSpace(View view) {
             return Math.round(18 * view.getResources().getDisplayMetrics().density);
         }
@@ -2832,7 +2975,9 @@ final class TileGrid extends ViewGroup {
         private static final float STACK_SCALE = .74f;
         private int fromPanel, toPanel, swapDirection = 1;
         private float swap = 1;
-        private ValueAnimator swapAnimator;
+        /** The swap between two small panels: SystemUI's QS page switch spring (页面切换动画). */
+        private FolderSpring swapSpring;
+        private int swapCommit = -1;
         private View mediaPage, showingView;
         /** Told whenever the panel on screen changes. */
         Runnable panelChanged;
@@ -2840,7 +2985,46 @@ final class TileGrid extends ViewGroup {
         private boolean stackMode, stackDrawing, tapSwitching;
         private float stackScale = 1, stackPosition;
         private int pendingPanel = -1;
-        private ValueAnimator stackScaleAnimator;
+        /**
+         * The panel shrinking under the finger (QS page switch spring) and growing back on release (QS page
+         * release spring, 翻页离手动画, with its small bounce), both read from SystemUI.
+         */
+        private FolderSpring shrinkSpring, releaseSpring;
+
+        private boolean springsReady() {
+            if (swapSpring != null) return true;
+            if (getChildCount() == 0 || !(getChildAt(0) instanceof TileGrid grid)) return false;
+            ClassLoader loader = grid.stockClasses;
+            StockMotion.Spring switching = StockMotion.qsSpring(loader, StockMotion.PAGE_SWITCH, 0f, .3f);
+            StockMotion.Spring release = StockMotion.qsSpring(loader, StockMotion.PAGE_RELEASE, .1f, .45f);
+            shrinkSpring = new FolderSpring(grid.folderSpring, switching, this::renderStackScale, this::finishStackIfDone);
+            releaseSpring = new FolderSpring(grid.folderSpring, release, this::renderStackScale, this::finishStackIfDone);
+            swapSpring = new FolderSpring(grid.folderSpring, switching, value -> {
+                swap = Math.max(0, Math.min(1, value));
+                invalidate();
+            }, this::swapSettled);
+            shrinkSpring.jumpTo(stackScale);
+            releaseSpring.jumpTo(stackScale);
+            swapSpring.jumpTo(swap);
+            return true;
+        }
+
+        private void renderStackScale(float value) {
+            stackScale = value;
+            invalidate();
+        }
+
+        private void swapSettled() {
+            int target = swapCommit;
+            swapCommit = -1;
+            if (target < 0 || !tapSwitching) return;
+            tapSwitching = false;
+            commitPanel(target);
+        }
+
+        private boolean stackSpringRunning() {
+            return shrinkSpring != null && (shrinkSpring.isRunning() || releaseSpring.isRunning());
+        }
 
         void setStackMode(boolean on) {
             if (stackMode == on) return;
@@ -2958,7 +3142,7 @@ final class TileGrid extends ViewGroup {
         }
 
         private boolean stackActive() {
-            return tapSwitching || stackScale < 1 || stackScaleAnimator != null && stackScaleAnimator.isRunning();
+            return tapSwitching || stackScale < 1 || stackSpringRunning();
         }
 
         /** The finger touched the rail: shrink the stack around the current panel. */
@@ -2966,13 +3150,14 @@ final class TileGrid extends ViewGroup {
             if (!stackMode || panelCount() == 0) return;
             pendingPanel = -1;
             if (!stackActive()) {
-                if (swapAnimator != null) swapAnimator.cancel();
+                if (swapSpring != null) swapSpring.jumpTo(1);
+                swapCommit = -1;
                 fromPanel = toPanel = currentPanel();
                 stackPosition = toPanel;
                 swap = 1;
             }
             tapSwitching = false;
-            animateStackScale(STACK_SCALE, 260, new android.view.animation.PathInterpolator(.2f, 0, 0, 1));
+            animateStackScale(STACK_SCALE, false);
         }
 
         /** The finger is over {@code panel}'s mark: swap the small panel for it. */
@@ -3001,28 +3186,19 @@ final class TileGrid extends ViewGroup {
             toPanel = panel;
             swapDirection = toPanel >= fromPanel ? 1 : -1;
             stackPosition = panel;
-            ValueAnimator previous = swapAnimator;
-            swapAnimator = ValueAnimator.ofFloat(0, 1);
-            if (previous != null) previous.cancel();
             tapSwitching = commitOnEnd;
-            swapAnimator.setDuration(230);
-            swapAnimator.setInterpolator(new android.view.animation.PathInterpolator(.3f, 0, .1f, 1));
-            swapAnimator.addUpdateListener(frame -> {
-                swap = (float) frame.getAnimatedValue();
-                invalidate();
-            });
-            if (commitOnEnd) {
-                int target = panel;
-                swapAnimator.addListener(new AnimatorListenerAdapter() {
-                    @Override public void onAnimationEnd(Animator animation) {
-                        if (swapAnimator != animation || !tapSwitching) return;
-                        tapSwitching = false;
-                        commitPanel(target);
-                    }
-                });
-            }
+            swapCommit = commitOnEnd ? panel : -1;
             swap = 0;
-            swapAnimator.start();
+            if (!springsReady()) {
+                // No grid yet to read the stock springs from: swap at once.
+                swap = 1;
+                invalidate();
+                swapSettled();
+                return;
+            }
+            // The stock QS page switch spring (页面切换动画) from 0 each time a new panel comes in.
+            swapSpring.jumpTo(0);
+            swapSpring.animateTo(1);
         }
 
         /** The finger lifted: bring {@code panel} to the centre and grow it back into place. */
@@ -3031,7 +3207,7 @@ final class TileGrid extends ViewGroup {
             panel = Math.max(0, Math.min(panelCount() - 1, panel));
             scrubToPanel(panel);
             pendingPanel = panel;
-            animateStackScale(1, 420, new android.view.animation.OvershootInterpolator(.9f));
+            animateStackScale(1, true);
         }
 
         private View panelViewAfterLayout;
@@ -3067,37 +3243,48 @@ final class TileGrid extends ViewGroup {
             invalidate();
         }
 
-        private void animateStackScale(float target, long duration, android.animation.TimeInterpolator curve) {
-            if (stackScaleAnimator != null) stackScaleAnimator.cancel();
-            if (stackScale == target) {
+        /**
+         * Shrinks (finger down) or grows back (release) the panel on SystemUI's own QS springs: the page switch
+         * spring to shrink, the page release spring (a small bounce past full size) to grow back.
+         */
+        private void animateStackScale(float target, boolean release) {
+            if (!springsReady()) {
+                stackScale = target;
+                invalidate();
                 finishStackIfDone();
                 return;
             }
-            stackScaleAnimator = ValueAnimator.ofFloat(stackScale, target);
-            stackScaleAnimator.setDuration(duration);
-            stackScaleAnimator.setInterpolator(curve);
-            stackScaleAnimator.addUpdateListener(frame -> {
-                // The release overshoots a little past full size, like a spring, before it settles.
-                stackScale = (float) frame.getAnimatedValue();
-                if (frame.getAnimatedFraction() >= 1) stackScale = target;
-                invalidate();
-                if (frame.getAnimatedFraction() >= 1) finishStackIfDone();
-            });
-            stackScaleAnimator.start();
+            FolderSpring next = release ? releaseSpring : shrinkSpring;
+            FolderSpring other = release ? shrinkSpring : releaseSpring;
+            other.cancel();
+            if (stackScale == target && !next.isRunning()) {
+                next.jumpTo(target);
+                finishStackIfDone();
+                return;
+            }
+            if (!next.isRunning()) next.jumpTo(stackScale);
+            next.animateTo(target);
         }
 
         private void finishStackIfDone() {
-            if (stackScale < 1 || pendingPanel < 0) return;
+            // The release spring settles a hair either side of full size: snap it to 1 then.
+            if (pendingPanel < 0 || stackScale < .995f || stackSpringRunning()) return;
+            stackScale = 1;
             int panel = pendingPanel;
             pendingPanel = -1;
-            if (swapAnimator != null) swapAnimator.end();
+            swapCommit = -1;
+            if (swapSpring != null) swapSpring.end(1);
             commitPanel(panel);
         }
 
         private void cancelStack() {
             tapSwitching = false;
-            if (stackScaleAnimator != null) stackScaleAnimator.cancel();
-            if (swapAnimator != null) swapAnimator.cancel();
+            swapCommit = -1;
+            if (shrinkSpring != null) {
+                shrinkSpring.jumpTo(1);
+                releaseSpring.jumpTo(1);
+                swapSpring.jumpTo(1);
+            }
             swap = 1;
             stackScale = 1;
             pendingPanel = -1;
@@ -3190,8 +3377,17 @@ final class TileGrid extends ViewGroup {
             canvas.scale(stackScale, stackScale, centerX, centerY);
             float sideMargin = tapSwitching ? 0f : margin;
             canvas.clipRect(getScrollX() - sideMargin, -margin, getScrollX() + width + sideMargin, viewport + margin);
-            if (view instanceof RailMediaPanel media && media.usesStockCard()) {
-                media.setTransitionAlpha(alpha);
+            boolean stockCard = view instanceof RailMediaPanel media && media.usesStockCard();
+            if (stockCard && shrink <= 0 && alpha >= 1) {
+                // At rest the stock card's glass samples what is behind it, as on the stock player.
+                view.setTransitionAlpha(1f);
+            } else if (stockCard) {
+                // While the panels shrink and cross-fade, that glass sampled the window behind the shade and the
+                // home screen showed through the panels. Draw the card into its own layer then, as the drawn
+                // player was, so nothing behind the shade comes through.
+                view.setTransitionAlpha(1f);
+                canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
+                        viewport + margin, Math.round(255 * alpha));
             } else if (alpha < 1) {
                 canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
                         viewport + margin, Math.round(255 * alpha));
@@ -3629,7 +3825,9 @@ final class TileGrid extends ViewGroup {
             canvas.clipRect(left, clip.top, right, catalogOpen ? viewportHeight() : clip.bottom);
             super.dispatchDraw(canvas);
             int pages = grid().pageCount;
-            if (pages > 1 && !catalogOpen && (!railShown || showingView == null) && indicatorAlpha > 0 && getWidth() > 0) {
+            if (stockDotsOn && drawStockDots(canvas, moving)) {
+                // SystemUI's own page dots are drawn instead (설정: 순정 페이지 점).
+            } else if (pages > 1 && !catalogOpen && (!railShown || showingView == null) && indicatorAlpha > 0 && getWidth() > 0) {
                 float step = Math.min(indicatorSpace(this) * .46f, getWidth() / (float) pages);
                 float progress = getScrollX() / (float) grid().pageStep;
                 IndicatorPose anchor = grid().indicatorPose(0);
@@ -4143,8 +4341,26 @@ final class TileGrid extends ViewGroup {
             }
         }
 
+        /** The carried tile's scale on SystemUI's drag press spring (拖拽按压), as the stock editor's PressAnim. */
+        private FolderSpring dragScale;
+
         void animateDragScale(float scale) {
-            pageContent.animate().scaleX(scale).scaleY(scale).setDuration(140).start();
+            if (dragScale == null) {
+                StockMotion.Spring press = StockMotion.qsSpring(stockClasses, StockMotion.DRAG_PRESS, 0f, .25f);
+                dragScale = new FolderSpring(folderSpring, press, value -> {
+                    pageContent.setScaleX(value);
+                    pageContent.setScaleY(value);
+                }, () -> { });
+                dragScale.jumpTo(pageContent.getScaleX());
+            }
+            pageContent.animate().cancel();
+            dragScale.animateTo(scale);
+        }
+
+        void resetDragScale() {
+            if (dragScale != null) dragScale.jumpTo(1);
+            pageContent.setScaleX(1);
+            pageContent.setScaleY(1);
         }
 
         private void layoutAt(float left, float top, float right, float bottom) {
@@ -4227,6 +4443,59 @@ final class TileGrid extends ViewGroup {
                 tile.layoutCompactSurface(compactSurface, material.getWidth(), bodyHeight, radius);
             }
             grip.followCorner(Math.max(dp(2), corner));
+        }
+
+        /** SystemUI's own tile press (PressFeedbackHelper.QsTilePressFeedback) on this tile's surface. */
+        private View.OnTouchListener press;
+        private int pressWidth, pressHeight;
+        private boolean pressDown;
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                pressDown = !editing && inFolderPanel == (openFolder != null) && !keyguardBlocks(source);
+                if (pressDown) pressFeedback(true);
+            } else if (pressDown && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                pressDown = false;
+                pressFeedback(false);
+            }
+            return super.dispatchTouchEvent(event);
+        }
+
+        void cancelPress() {
+            if (!pressDown) return;
+            pressDown = false;
+            pressFeedback(false);
+        }
+
+        private void pressFeedback(boolean down) {
+            View target = material;
+            if (press == null || pressWidth != target.getWidth() || pressHeight != target.getHeight()) {
+                if (!down) {
+                    target.animate().scaleX(1).scaleY(1).setDuration(340).setInterpolator(PRESS_CURVE).start();
+                    return;
+                }
+                press = stockPress(target);
+                pressWidth = target.getWidth();
+                pressHeight = target.getHeight();
+            }
+            if (press != null) {
+                MotionEvent event = MotionEvent.obtain(0, 0, down ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP, 0, 0, 0);
+                try {
+                    press.onTouch(target, event);
+                    return;
+                } catch (RuntimeException failed) {
+                    press = null;
+                    moduleLog(android.util.Log.WARN, "Tile press: stock feedback failed, using the fallback", failed);
+                } finally {
+                    event.recycle();
+                }
+            }
+            // The stock values when the stock helper is missing: 0.92 in 200 ms, back in 340 ms.
+            target.setPivotX(target.getWidth() / 2f);
+            target.setPivotY(target.getHeight() / 2f);
+            float scale = down ? .92f : 1f;
+            target.animate().scaleX(scale).scaleY(scale).setDuration(down ? 200 : 340).setInterpolator(PRESS_CURVE).start();
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
@@ -4563,6 +4832,15 @@ final class TileGrid extends ViewGroup {
 
         private void drawRemoveHandle(Canvas canvas) {
             if (!source.removable()) return;
+            android.graphics.drawable.Drawable stock = stockRemoveIcon();
+            if (stock != null) {
+                // SystemUI's own editor "−" (oplus_ic_qs_customizer_remove at qs_edit_tile_add_remove_icon_size),
+                // centred where the touch target is.
+                int half = removeIconSize / 2;
+                stock.setBounds(dp(10) - half, dp(10) - half, dp(10) - half + removeIconSize, dp(10) - half + removeIconSize);
+                stock.draw(canvas);
+                return;
+            }
             paint.setColor(0xffe6edf9);
             canvas.drawCircle(dp(10), dp(10), dp(9), paint);
             paint.setColor(0xff304258);
