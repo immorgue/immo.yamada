@@ -297,24 +297,77 @@ final class StockExpandedPlayer extends FrameLayout {
         GuardedClick(View.OnClickListener stock) { this.stock = stock; }
 
         @Override public void onClick(View view) {
+            boolean output = viewName(view).toLowerCase(java.util.Locale.ROOT).contains("output");
+            android.app.KeyguardManager keyguard = getContext().getSystemService(android.app.KeyguardManager.class);
+            boolean locked = keyguard != null && keyguard.isKeyguardLocked();
+            if (!output && !locked) {
+                // Album art and the card itself open the media app. The stock handler starts it through
+                // ActivityStarter and then closes the stock media window, which is not there: before the crash
+                // guard SystemUI crashed there, and with it the app did not show either (리노's video, 12-09).
+                // Open the app here and close the panels, without the stock handler.
+                if (launchMediaApp(viewName(view))) return;
+            }
             try {
                 stock.onClick(view);
             } catch (ClassCastException noStockWindow) {
-                // The stock handler's own work (starting the app) is done; only closing the stock media window
-                // failed, and there is none. The output pill's low-blur path fails before opening anything:
-                // open the output page here instead.
-                boolean output = viewName(view).toLowerCase(java.util.Locale.ROOT).contains("output");
+                // Only closing the stock media window failed, and there is none. The output pill's low-blur path
+                // fails before opening anything: open the output page here instead.
                 moduleLog(Log.INFO, "Rail media: stock " + viewName(view) + " click wanted the stock media window"
-                        + (output ? ", opening the output page here" : ", app launch kept"), null);
+                        + (output ? ", opening the output page here" : ", closing the panels"), null);
                 if (output) {
                     if (!showOutputInPanel()) openOutput();
                 } else {
-                    // Before the crash guard, the crash itself took the control centre down and the started app
-                    // showed. Now nothing closes it and the app stayed behind it (리노, 2026-12-09): close the
-                    // panels as the stock window's dismiss would have led to.
                     collapsePanels("album art / app launch");
                 }
             }
+        }
+    }
+
+    /**
+     * Opens the playing media app as the stock card does: its session activity, else its launcher activity,
+     * then closes the panels. False if neither could be started (the stock handler runs then).
+     */
+    private boolean launchMediaApp(String from) {
+        String app = null;
+        try {
+            Object media = api.currentMedia();
+            if (media != null) lastMedia = media;
+            if (lastMedia == null) {
+                moduleLog(Log.INFO, "Rail media: " + from + " tapped, no media to open", null);
+                return false;
+            }
+            app = (String) api.packageName.invoke(lastMedia);
+            MediaSession.Token token = (MediaSession.Token) api.sessionToken.invoke(lastMedia);
+            android.app.PendingIntent session = token == null ? null
+                    : new android.media.session.MediaController(getContext(), token).getSessionActivity();
+            if (session != null) {
+                android.app.ActivityOptions options = android.app.ActivityOptions.makeBasic();
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    options.setPendingIntentBackgroundActivityStartMode(
+                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                }
+                try {
+                    session.send(getContext(), 0, null, null, null, null, options.toBundle());
+                    moduleLog(Log.INFO, "Rail media: " + from + " opened " + app + " (session activity)", null);
+                    collapsePanels("opening " + app);
+                    return true;
+                } catch (android.app.PendingIntent.CanceledException | RuntimeException failed) {
+                    moduleLog(Log.WARN, "Rail media: session activity of " + app + " failed, trying its launcher", failed);
+                }
+            }
+            Intent launch = app == null ? null : getContext().getPackageManager().getLaunchIntentForPackage(app);
+            if (launch == null) {
+                moduleLog(Log.INFO, "Rail media: " + from + " tapped, " + app + " has nothing to open", null);
+                return false;
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            getContext().startActivity(launch);
+            moduleLog(Log.INFO, "Rail media: " + from + " opened " + app + " (launcher activity)", null);
+            collapsePanels("opening " + app);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            moduleLog(Log.WARN, "Rail media: unable to open " + (app == null ? "the media app" : app) + " from " + from, error);
+            return false;
         }
     }
 
@@ -582,8 +635,9 @@ final class StockExpandedPlayer extends FrameLayout {
                 parent.removeView(detail);
                 moduleLog(Log.INFO, "Rail media: borrowed the output page from " + parent.getClass().getName(), null);
             }
-            // The stock page's own size: it fills the card's area up to the caps of its container, centred.
-            if (detail.getParent() == null) host.addView(detail, new LayoutParams(stockPageWidth(), -1, android.view.Gravity.CENTER));
+            // The stock page's own size: as tall as its rows (up to the card), centred, so the frame gets shorter
+            // from the card to the page as the stock one does (리노, 12-09).
+            if (detail.getParent() == null) host.addView(detail, new LayoutParams(stockPageWidth(), -2, android.view.Gravity.CENTER));
             // The stock page is a little wider than the card next to the rail (the rail hides while it shows).
             host.setClipChildren(false);
             setClipChildren(false);
