@@ -1927,11 +1927,14 @@ final class TileGrid extends ViewGroup {
             boolean overOpenCard = localX >= card.getLeft() && localX < card.getRight()
                     && localY >= card.getTop() && localY < card.getBottom();
             boolean outside = !overOpenCard && !anchor.contains(localX, localY);
-            if (outsideDrag != outside) {
-                outsideDrag = outside;
-                animateDraggedWidth(outside ? 0f : 1f);
-                if (!outside) reopenDuringDrag();
-                motion.animateTo(outside ? 0f : 1f);
+            // Once out, the folder folds and stays folded for the rest of the drag, as in ONextBox (리노's video,
+            // 12-09). Folding back open whenever the finger crossed the card's edge again swapped the card,
+            // its backdrop and the preview surface on every crossing, which flickered.
+            if (outside && !outsideDrag) {
+                outsideDrag = true;
+                animateDraggedWidth(0f);
+                motion.animateTo(0f);
+                moduleLog(android.util.Log.INFO, "Folder drag: member taken out, folder folds (one way)");
             }
             drop = outsideDrag ? folderDrop(x, y) : null;
             scheduleEdgePage(outsideDrag ? x : -1);
@@ -1954,20 +1957,6 @@ final class TileGrid extends ViewGroup {
                 drawFolderMemberWidth(member, fraction, 1f / scale);
             });
             dragWidthMotion.start();
-        }
-
-        private void reopenDuringDrag() {
-            if (!folderFolded) return;
-            folderFolded = false;
-            card.setVisibility(VISIBLE);
-            backdrop.setVisibility(VISIBLE);
-            if (preview != null) {
-                preview.setThumbnailVisible(dragged.source.id(), true);
-                if (surface != null && surface.getParent() == preview) {
-                    preview.removeView(surface);
-                    backdrop.addView(surface, new FrameLayout.LayoutParams(-1, -1));
-                }
-            }
         }
 
         private void onFolderMotionSettled() {
