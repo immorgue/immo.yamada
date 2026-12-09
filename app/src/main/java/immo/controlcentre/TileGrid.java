@@ -3194,7 +3194,10 @@ final class TileGrid extends ViewGroup {
         }
 
         private void commitPanel(int panel) {
-            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) media.setTransitionAlpha(1f);
+            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) {
+                media.setTransitionAlpha(1f);
+                media.setLayered(false);
+            }
             View view = viewOfPanel(panel);
             showingView = view;
             updatePanelTouch();
@@ -3237,7 +3240,10 @@ final class TileGrid extends ViewGroup {
             swap = 1;
             stackScale = 1;
             pendingPanel = -1;
-            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) media.setTransitionAlpha(1f);
+            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) {
+                media.setTransitionAlpha(1f);
+                media.setLayered(false);
+            }
         }
 
         @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
@@ -3341,8 +3347,10 @@ final class TileGrid extends ViewGroup {
             boolean stockCard = view instanceof RailMediaPanel media && media.usesStockCard();
             if (stockCard && shrink <= 0 && alpha >= 1) {
                 view.setTransitionAlpha(1f);
+                ((RailMediaPanel) view).setLayered(false);
             } else if (stockCard) {
                 view.setTransitionAlpha(1f);
+                ((RailMediaPanel) view).setLayered(true);
                 if (!loggedMediaLayer) {
                     loggedMediaLayer = true;
                     ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
