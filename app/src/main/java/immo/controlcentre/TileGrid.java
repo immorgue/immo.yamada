@@ -3303,6 +3303,8 @@ final class TileGrid extends ViewGroup {
             return true;
         }
 
+        private boolean loggedMediaLayer;
+
         private void drawPanel(Canvas canvas, long drawingTime, int panel, float dy, float alpha,
                                float centerX, float centerY, int width, int viewport) {
             if (alpha <= 0 || panel < 0 || panel >= panelCount()) return;
@@ -3326,11 +3328,22 @@ final class TileGrid extends ViewGroup {
             canvas.scale(stackScale, stackScale, centerX, centerY);
             float sideMargin = tapSwitching ? 0f : margin;
             canvas.clipRect(getScrollX() - sideMargin, -margin, getScrollX() + width + sideMargin, viewport + margin);
-            // As before PR 17 (immo 1.0.149): the stock card fades as a whole, glass included. The layer drawing
-            // brought over from ONextBox (038f9b1) and its tap-switch patch changed how the panels cross, and the
-            // panels overlapped in the middle again (리노, 12-09).
-            if (view instanceof RailMediaPanel media && media.usesStockCard()) {
-                media.setTransitionAlpha(alpha);
+            // The panel crossing stays as before PR 17 (the middle overlap came back with the PR 17 changes).
+            // Only ONextBox PR 77 (038f9b1) is kept: while the panels shrink or fade, the stock card's glass
+            // sampled the window behind the shade and the home screen showed through (리노, 12-09). Draw the card
+            // into its own layer then; at rest it keeps the stock glass.
+            boolean stockCard = view instanceof RailMediaPanel media && media.usesStockCard();
+            if (stockCard && shrink <= 0 && alpha >= 1) {
+                view.setTransitionAlpha(1f);
+            } else if (stockCard) {
+                view.setTransitionAlpha(1f);
+                if (!loggedMediaLayer) {
+                    loggedMediaLayer = true;
+                    ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                            "Rail media: stock card drawn in its own layer while panels shrink (no home screen through it)", null);
+                }
+                canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
+                        viewport + margin, Math.round(255 * alpha));
             } else if (alpha < 1) {
                 canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
                         viewport + margin, Math.round(255 * alpha));
