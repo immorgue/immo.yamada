@@ -680,7 +680,27 @@ final class StockExpandedPlayer extends FrameLayout {
             }
             // The stock page's own size: as tall as its rows (up to the card), centred, so the frame gets shorter
             // from the card to the page as the stock one does (리노, 12-09).
-            if (detail.getParent() == null) host.addView(detail, new LayoutParams(stockPageWidth(), -2, android.view.Gravity.CENTER));
+            if (detail.getParent() == null) {
+                FrameLayout pageHost = host;
+                pageHost.addView(detail, new LayoutParams(-1, -2, android.view.Gravity.CENTER));
+                // The stock page sets its own width again (880 px) after it is added: keep it as wide as the card,
+                // as the stock window keeps the card's width for the output page.
+                detail.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                    @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                        if (outputDetail != v) {
+                            v.removeOnLayoutChangeListener(this);
+                            return;
+                        }
+                        ViewGroup.LayoutParams params = v.getLayoutParams();
+                        if (params != null && pageHost.getWidth() > 0 && r - l < pageHost.getWidth() && params.width != -1) {
+                            moduleLog(Log.INFO, "Rail media: output page width " + (r - l) + " set back to the card's "
+                                    + pageHost.getWidth(), null);
+                            params.width = -1;
+                            v.setLayoutParams(params);
+                        }
+                    }
+                });
+            }
             // The stock page is a little wider than the card next to the rail (the rail hides while it shows).
             host.setClipChildren(false);
             setClipChildren(false);
@@ -891,19 +911,11 @@ final class StockExpandedPlayer extends FrameLayout {
             page.animate().cancel();
             page.setScaleX(1f);
             page.setScaleY(1f);
-            android.graphics.Rect card = new android.graphics.Rect(0, 0, host.getWidth(), host.getHeight());
-            android.graphics.Rect target = new android.graphics.Rect(page.getLeft(), page.getTop(), page.getRight(), page.getBottom());
-            // The moving frame is the page's own glass panel (its background), lent to a frame view behind the
-            // page for the motion and given back after; without one, only the card and the rows cross-fade.
-            View glassOwner = glassOf(page);
-            android.graphics.drawable.Drawable glass = glassOwner == null ? null : glassOwner.getBackground();
-            android.graphics.drawable.Drawable.ConstantState state = glass == null ? null : glass.getConstantState();
-            View frame = state == null ? null : new View(getContext());
-            if (frame != null) {
-                frame.setBackground(state.newDrawable(getResources()).mutate());
-                host.addView(frame, 0, new LayoutParams(target.width(), target.height()));
-                glassOwner.setBackground(null);
-            }
+            // As the stock media window: the panel keeps its width and only its top and bottom move, from the
+            // card's to the page's own, on the stock position curve. The page's own glass panel is the frame:
+            // its bounds move, so its background follows (리노, 12-09: "좌우는 고정, 상하만 줄어드는").
+            int cardTop = 0, cardBottom = host.getHeight();
+            int pageTop = page.getTop(), pageBottom = page.getBottom();
             android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
             outputAnimator = animator;
             animator.setDuration(duration);
@@ -911,15 +923,9 @@ final class StockExpandedPlayer extends FrameLayout {
             android.animation.ValueAnimator.AnimatorUpdateListener step = update -> {
                 float t = (float) update.getAnimatedValue();
                 float shown = opening ? ease.getInterpolation(t) : 1f - ease.getInterpolation(t);
-                if (frame != null) {
-                    // Top, bottom, left and right each move on the position curve, as the stock state does.
-                    frame.layout(Math.round(card.left + (target.left - card.left) * shown),
-                            Math.round(card.top + (target.top - card.top) * shown),
-                            Math.round(card.right + (target.right - card.right) * shown),
-                            Math.round(card.bottom + (target.bottom - card.bottom) * shown));
-                }
-                // The page's rows come in after the frame has started moving and leave before it ends.
-                page.setAlpha(Math.max(0f, Math.min(1f, opening ? (t - .15f) / .55f : 1f - t / .6f)));
+                page.setTop(Math.round(cardTop + (pageTop - cardTop) * shown));
+                page.setBottom(Math.round(cardBottom + (pageBottom - cardBottom) * shown));
+                page.setAlpha(Math.max(0f, Math.min(1f, opening ? t / .3f : (1f - t) / .3f)));
             };
             animator.addUpdateListener(step);
             animator.addListener(new android.animation.AnimatorListenerAdapter() {
@@ -929,18 +935,14 @@ final class StockExpandedPlayer extends FrameLayout {
 
                 @Override public void onAnimationEnd(android.animation.Animator animation) {
                     if (outputAnimator == animator) outputAnimator = null;
-                    if (frame != null) {
-                        glassOwner.setBackground(glass);
-                        host.removeView(frame);
-                    }
                     page.setAlpha(1f);
+                    page.requestLayout();
                     if (!cancelled && end != null) end.run();
                 }
             });
-            moduleLog(Log.INFO, "Rail media: output frame " + (opening ? "opens" : "closes") + " between card "
-                    + card.toShortString() + " and page " + target.toShortString() + " in " + duration
-                    + " ms (stock detail curve, " + (frame == null ? "no glass to move, cross-fade only"
-                    : "glass of " + glassOwner.getClass().getSimpleName()) + ")", null);
+            moduleLog(Log.INFO, "Rail media: output panel " + (opening ? "opens" : "closes") + ", height "
+                    + (cardBottom - cardTop) + (opening ? " -> " : " <- ") + (pageBottom - pageTop) + " px, width "
+                    + page.getWidth() + " of card " + host.getWidth() + ", " + duration + " ms (stock detail curve)", null);
             step.onAnimationUpdate(animator);
             animator.start();
         };
@@ -953,21 +955,6 @@ final class StockExpandedPlayer extends FrameLayout {
     }
 
     private android.animation.ValueAnimator outputAnimator;
-
-    /** The view holding the stock page's glass panel: the page itself or a child as big as it, or null. */
-    private static View glassOf(View page) {
-        if (page.getBackground() != null) return page;
-        if (page instanceof ViewGroup group) {
-            for (int i = 0; i < group.getChildCount(); i++) {
-                View child = group.getChildAt(i);
-                if (child.getVisibility() == VISIBLE && child.getBackground() != null
-                        && child.getWidth() >= page.getWidth() * .9f && child.getHeight() >= page.getHeight() * .9f) {
-                    return child;
-                }
-            }
-        }
-        return null;
-    }
 
     private View cardItem;
     private Object stockAnimator;
