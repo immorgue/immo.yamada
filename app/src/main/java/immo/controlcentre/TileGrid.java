@@ -3190,8 +3190,17 @@ final class TileGrid extends ViewGroup {
             canvas.scale(stackScale, stackScale, centerX, centerY);
             float sideMargin = tapSwitching ? 0f : margin;
             canvas.clipRect(getScrollX() - sideMargin, -margin, getScrollX() + width + sideMargin, viewport + margin);
-            if (view instanceof RailMediaPanel media && media.usesStockCard()) {
-                media.setTransitionAlpha(alpha);
+            boolean stockCard = view instanceof RailMediaPanel media && media.usesStockCard();
+            if (stockCard && shrink <= 0 && alpha >= 1) {
+                // At rest the stock card's glass samples what is behind it, as on the stock player.
+                view.setTransitionAlpha(1f);
+            } else if (stockCard) {
+                // While the panels shrink and cross-fade, that glass sampled the window behind the shade and the
+                // home screen showed through the panels. Draw the card into its own layer then, as the drawn
+                // player was, so nothing behind the shade comes through.
+                view.setTransitionAlpha(1f);
+                canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
+                        viewport + margin, Math.round(255 * alpha));
             } else if (alpha < 1) {
                 canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
                         viewport + margin, Math.round(255 * alpha));
