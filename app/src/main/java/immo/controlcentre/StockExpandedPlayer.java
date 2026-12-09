@@ -660,7 +660,7 @@ final class StockExpandedPlayer extends FrameLayout {
             }
             describeOutputPage(page);
             Object switching = prepareSwitchingController(page);
-            host = new FrameLayout(getContext());
+            host = new PageHost(getContext(), stockPageWidth());
             // Like the stock output page: no dimming or frame of our own; the stock page brings its glass panel.
             // A tap beside the page closes it, as a tap outside the stock one does.
             host.setOnClickListener(view -> closeOutputPageAnimated("tap outside"));
@@ -680,31 +680,10 @@ final class StockExpandedPlayer extends FrameLayout {
             }
             // The stock page's own size: as tall as its rows (up to the card), centred, so the frame gets shorter
             // from the card to the page as the stock one does (리노, 12-09).
-            if (detail.getParent() == null) {
-                FrameLayout pageHost = host;
-                pageHost.addView(detail, new LayoutParams(stockPageWidth(), -2, android.view.Gravity.CENTER));
-                // As wide as the stock window's output page (리노's screenshots, 12-09): 1104 px, centred on the
-                // rail media panel (리노 wants it there, not on the screen's middle). The stock page sets its own
-                // width again (880 px) after it is added, so the width is put back whenever it changes.
-                detail.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-                    @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
-                        if (outputDetail != v) {
-                            v.removeOnLayoutChangeListener(this);
-                            return;
-                        }
-                        if (outputAnimator != null) return;
-                        ViewGroup.LayoutParams params = v.getLayoutParams();
-                        int wanted = stockPageWidth();
-                        if (params != null && params.width != wanted) {
-                            moduleLog(Log.INFO, "Rail media: output page width " + params.width + " set back to "
-                                    + wanted, null);
-                            params.width = wanted;
-                            v.setLayoutParams(params);
-                            return;
-                        }
-                    }
-                });
-            }
+            // As wide as the stock window's output page (리노's screenshots, 12-09): 1104 px, centred on the rail
+            // media panel. The width is the host's to give (PageHost): the stock page kept resetting its own
+            // layout width, so it opened 880 px wide and widened later.
+            if (detail.getParent() == null) host.addView(detail, new LayoutParams(-1, -2, android.view.Gravity.CENTER));
             // The stock page is a little wider than the card next to the rail (the rail hides while it shows).
             host.setClipChildren(false);
             setClipChildren(false);
@@ -948,7 +927,9 @@ final class StockExpandedPlayer extends FrameLayout {
                 for (View card : cards) {
                     if (card.getWidth() > 0) card.setClipBounds(new android.graphics.Rect(0, top + shift - card.getTop(), card.getWidth(), bottom + shift - card.getTop()));
                 }
-                page.setAlpha(1f);
+                // The glass comes in quickly over the card (whose controls fade out under it) and leaves at the end
+                // of closing, when it is back at the card's size.
+                page.setAlpha(opening ? Math.min(1f, t / .2f) : Math.min(1f, (1f - t) / .2f));
                 float inside = Math.max(0f, Math.min(1f, opening ? (t - .15f) / .45f : 1f - t / .45f));
                 for (View row : rows) row.setAlpha(inside);
             };
@@ -978,6 +959,24 @@ final class StockExpandedPlayer extends FrameLayout {
             page.post(morph);
         } else {
             morph.run();
+        }
+    }
+
+    /** Holds the output page and measures it at the stock page width, whatever layout width the page asks for. */
+    private static final class PageHost extends FrameLayout {
+        private final int pageWidth;
+
+        PageHost(Context context, int pageWidth) {
+            super(context);
+            this.pageWidth = pageWidth;
+        }
+
+        @Override protected void measureChildWithMargins(View child, int widthSpec, int widthUsed, int heightSpec, int heightUsed) {
+            ViewGroup.LayoutParams params = child.getLayoutParams();
+            int height = params != null && params.height >= 0
+                    ? MeasureSpec.makeMeasureSpec(params.height, MeasureSpec.EXACTLY)
+                    : MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(heightSpec), MeasureSpec.AT_MOST);
+            child.measure(MeasureSpec.makeMeasureSpec(pageWidth, MeasureSpec.EXACTLY), height);
         }
     }
 

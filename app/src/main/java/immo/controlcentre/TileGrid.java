@@ -2963,9 +2963,7 @@ final class TileGrid extends ViewGroup {
         private static final float STACK_SCALE = .74f;
         private int fromPanel, toPanel, swapDirection = 1;
         private float swap = 1;
-        /** The swap between two small panels: SystemUI's QS page switch spring (页面切换动画). */
-        private FolderSpring swapSpring;
-        private int swapCommit = -1;
+        private ValueAnimator swapAnimator;
         private View mediaPage, showingView;
         /** Told whenever the panel on screen changes. */
         Runnable panelChanged;
@@ -2973,46 +2971,7 @@ final class TileGrid extends ViewGroup {
         private boolean stackMode, stackDrawing, tapSwitching;
         private float stackScale = 1, stackPosition;
         private int pendingPanel = -1;
-        /**
-         * The panel shrinking under the finger (QS page switch spring) and growing back on release (QS page
-         * release spring, 翻页离手动画, with its small bounce), both read from SystemUI.
-         */
-        private FolderSpring shrinkSpring, releaseSpring;
-
-        private boolean springsReady() {
-            if (swapSpring != null) return true;
-            if (getChildCount() == 0 || !(getChildAt(0) instanceof TileGrid grid)) return false;
-            ClassLoader loader = grid.stockClasses;
-            StockMotion.Spring switching = StockMotion.qsSpring(loader, StockMotion.PAGE_SWITCH, 0f, .3f);
-            StockMotion.Spring release = StockMotion.qsSpring(loader, StockMotion.PAGE_RELEASE, .1f, .45f);
-            shrinkSpring = new FolderSpring(grid.folderSpring, switching, this::renderStackScale, this::finishStackIfDone);
-            releaseSpring = new FolderSpring(grid.folderSpring, release, this::renderStackScale, this::finishStackIfDone);
-            swapSpring = new FolderSpring(grid.folderSpring, switching, value -> {
-                swap = Math.max(0, Math.min(1, value));
-                invalidate();
-            }, this::swapSettled);
-            shrinkSpring.jumpTo(stackScale);
-            releaseSpring.jumpTo(stackScale);
-            swapSpring.jumpTo(swap);
-            return true;
-        }
-
-        private void renderStackScale(float value) {
-            stackScale = value;
-            invalidate();
-        }
-
-        private void swapSettled() {
-            int target = swapCommit;
-            swapCommit = -1;
-            if (target < 0 || !tapSwitching) return;
-            tapSwitching = false;
-            commitPanel(target);
-        }
-
-        private boolean stackSpringRunning() {
-            return shrinkSpring != null && (shrinkSpring.isRunning() || releaseSpring.isRunning());
-        }
+        private ValueAnimator stackScaleAnimator;
 
         void setStackMode(boolean on) {
             if (stackMode == on) return;
@@ -3130,7 +3089,7 @@ final class TileGrid extends ViewGroup {
         }
 
         private boolean stackActive() {
-            return tapSwitching || stackScale < 1 || stackSpringRunning();
+            return tapSwitching || stackScale < 1 || stackScaleAnimator != null && stackScaleAnimator.isRunning();
         }
 
         /** The finger touched the rail: shrink the stack around the current panel. */
@@ -3138,14 +3097,13 @@ final class TileGrid extends ViewGroup {
             if (!stackMode || panelCount() == 0) return;
             pendingPanel = -1;
             if (!stackActive()) {
-                if (swapSpring != null) swapSpring.jumpTo(1);
-                swapCommit = -1;
+                if (swapAnimator != null) swapAnimator.cancel();
                 fromPanel = toPanel = currentPanel();
                 stackPosition = toPanel;
                 swap = 1;
             }
             tapSwitching = false;
-            animateStackScale(STACK_SCALE, false);
+            animateStackScale(STACK_SCALE, 260, new android.view.animation.PathInterpolator(.2f, 0, 0, 1));
         }
 
         /** The finger is over {@code panel}'s mark: swap the small panel for it. */
@@ -3174,19 +3132,28 @@ final class TileGrid extends ViewGroup {
             toPanel = panel;
             swapDirection = toPanel >= fromPanel ? 1 : -1;
             stackPosition = panel;
+            ValueAnimator previous = swapAnimator;
+            swapAnimator = ValueAnimator.ofFloat(0, 1);
+            if (previous != null) previous.cancel();
             tapSwitching = commitOnEnd;
-            swapCommit = commitOnEnd ? panel : -1;
-            swap = 0;
-            if (!springsReady()) {
-                // No grid yet to read the stock springs from: swap at once.
-                swap = 1;
+            swapAnimator.setDuration(230);
+            swapAnimator.setInterpolator(new android.view.animation.PathInterpolator(.3f, 0, .1f, 1));
+            swapAnimator.addUpdateListener(frame -> {
+                swap = (float) frame.getAnimatedValue();
                 invalidate();
-                swapSettled();
-                return;
+            });
+            if (commitOnEnd) {
+                int target = panel;
+                swapAnimator.addListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator animation) {
+                        if (swapAnimator != animation || !tapSwitching) return;
+                        tapSwitching = false;
+                        commitPanel(target);
+                    }
+                });
             }
-            // The stock QS page switch spring (页面切换动画) from 0 each time a new panel comes in.
-            swapSpring.jumpTo(0);
-            swapSpring.animateTo(1);
+            swap = 0;
+            swapAnimator.start();
         }
 
         /** The finger lifted: bring {@code panel} to the centre and grow it back into place. */
@@ -3195,7 +3162,7 @@ final class TileGrid extends ViewGroup {
             panel = Math.max(0, Math.min(panelCount() - 1, panel));
             scrubToPanel(panel);
             pendingPanel = panel;
-            animateStackScale(1, true);
+            animateStackScale(1, 420, new android.view.animation.OvershootInterpolator(.9f));
         }
 
         private View panelViewAfterLayout;
@@ -3231,48 +3198,37 @@ final class TileGrid extends ViewGroup {
             invalidate();
         }
 
-        /**
-         * Shrinks (finger down) or grows back (release) the panel on SystemUI's own QS springs: the page switch
-         * spring to shrink, the page release spring (a small bounce past full size) to grow back.
-         */
-        private void animateStackScale(float target, boolean release) {
-            if (!springsReady()) {
-                stackScale = target;
+        private void animateStackScale(float target, long duration, android.animation.TimeInterpolator curve) {
+            if (stackScaleAnimator != null) stackScaleAnimator.cancel();
+            if (stackScale == target) {
+                finishStackIfDone();
+                return;
+            }
+            stackScaleAnimator = ValueAnimator.ofFloat(stackScale, target);
+            stackScaleAnimator.setDuration(duration);
+            stackScaleAnimator.setInterpolator(curve);
+            stackScaleAnimator.addUpdateListener(frame -> {
+                // The release overshoots a little past full size, like a spring, before it settles.
+                stackScale = (float) frame.getAnimatedValue();
+                if (frame.getAnimatedFraction() >= 1) stackScale = target;
                 invalidate();
-                finishStackIfDone();
-                return;
-            }
-            FolderSpring next = release ? releaseSpring : shrinkSpring;
-            FolderSpring other = release ? shrinkSpring : releaseSpring;
-            other.cancel();
-            if (stackScale == target && !next.isRunning()) {
-                next.jumpTo(target);
-                finishStackIfDone();
-                return;
-            }
-            if (!next.isRunning()) next.jumpTo(stackScale);
-            next.animateTo(target);
+                if (frame.getAnimatedFraction() >= 1) finishStackIfDone();
+            });
+            stackScaleAnimator.start();
         }
 
         private void finishStackIfDone() {
-            // The release spring settles a hair either side of full size: snap it to 1 then.
-            if (pendingPanel < 0 || stackScale < .995f || stackSpringRunning()) return;
-            stackScale = 1;
+            if (stackScale < 1 || pendingPanel < 0) return;
             int panel = pendingPanel;
             pendingPanel = -1;
-            swapCommit = -1;
-            if (swapSpring != null) swapSpring.end(1);
+            if (swapAnimator != null) swapAnimator.end();
             commitPanel(panel);
         }
 
         private void cancelStack() {
             tapSwitching = false;
-            swapCommit = -1;
-            if (shrinkSpring != null) {
-                shrinkSpring.jumpTo(1);
-                releaseSpring.jumpTo(1);
-                swapSpring.jumpTo(1);
-            }
+            if (stackScaleAnimator != null) stackScaleAnimator.cancel();
+            if (swapAnimator != null) swapAnimator.cancel();
             swap = 1;
             stackScale = 1;
             pendingPanel = -1;
@@ -3365,22 +3321,11 @@ final class TileGrid extends ViewGroup {
             canvas.scale(stackScale, stackScale, centerX, centerY);
             float sideMargin = tapSwitching ? 0f : margin;
             canvas.clipRect(getScrollX() - sideMargin, -margin, getScrollX() + width + sideMargin, viewport + margin);
-            boolean stockCard = view instanceof RailMediaPanel media && media.usesStockCard();
-            if (stockCard && tapSwitching && shrink <= 0) {
-                // A rail tap into or out of the media panel fades through the shade (involvesNativeMedia). Drawn
-                // into a layer, the card's glass had nothing to sample and only its title and buttons showed,
-                // as a ghost over the shade (리노's video). Fade the whole card, glass included, as 1.0.149 did.
-                view.setTransitionAlpha(alpha);
-            } else if (stockCard && shrink <= 0 && alpha >= 1) {
-                // At rest the stock card's glass samples what is behind it, as on the stock player.
-                view.setTransitionAlpha(1f);
-            } else if (stockCard) {
-                // While the panels shrink and cross-fade, that glass sampled the window behind the shade and the
-                // home screen showed through the panels. Draw the card into its own layer then, as the drawn
-                // player was, so nothing behind the shade comes through.
-                view.setTransitionAlpha(1f);
-                canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
-                        viewport + margin, Math.round(255 * alpha));
+            // As before PR 17 (immo 1.0.149): the stock card fades as a whole, glass included. The layer drawing
+            // brought over from ONextBox (038f9b1) and its tap-switch patch changed how the panels cross, and the
+            // panels overlapped in the middle again (리노, 12-09).
+            if (view instanceof RailMediaPanel media && media.usesStockCard()) {
+                media.setTransitionAlpha(alpha);
             } else if (alpha < 1) {
                 canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
                         viewport + margin, Math.round(255 * alpha));
