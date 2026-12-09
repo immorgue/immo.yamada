@@ -231,7 +231,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
                     || PanelSettings.CASCADE.equals(key)
                     || PanelSettings.APPEARANCE.equals(key) || PanelSettings.WIDE_FOLDERS.equals(key)
                     || PanelSettings.WHITE_WIDE_TILES.equals(key) || PanelSettings.LOCK_SCREEN_ACTIONS.equals(key)
-                    || PanelSettings.PAGE_RAIL.equals(key)
+                    || PanelSettings.PAGE_RAIL.equals(key) || PanelSettings.STOCK_PAGE_DOTS.equals(key)
                     || PanelSettings.PAGE_RAIL_ICONS.equals(key)) {
                 root.post(applySettings);
             }
@@ -256,6 +256,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             grid.setWhiteWideTiles(whiteWideTiles);
             railEnabled = settings.getBoolean(PanelSettings.PAGE_RAIL, false);
             rail.setIcons(PanelSettings.readRailIcons(settings));
+            scroll.setStockDots(settings.getBoolean(PanelSettings.STOCK_PAGE_DOTS, false));
         } catch (RuntimeException error) {
             Log.w(ControlCentreModule.TAG, "Unable to read the grid setting", error);
         }

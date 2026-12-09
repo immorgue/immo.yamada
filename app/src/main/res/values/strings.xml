@@ -103,6 +103,8 @@
     <string name="grid_lock_screen_actions">Tiles work on lock screen</string>
     <string name="grid_lock_screen_actions_help">Tap and long-press tiles, and open folders, on the lock screen without unlocking first. Tiles that the system itself protects may still ask to unlock</string>
     <string name="grid_page_rail">Panel rail</string>
+    <string name="grid_stock_page_dots">Stock page dots</string>
+    <string name="grid_stock_page_dots_help">SystemUI\'s own page dots under the tiles, always shown. With the panel rail on they follow the rail\'s panels</string>
     <string name="grid_page_rail_help">Vertical rail at the right edge: main panel, media player, then up to 4 extra panels added with the rail\'s \"+\". Long-press an extra panel\'s mark to delete it. Slide along the rail to switch panels</string>
     <string name="grid_page_rail_icon_main">Main panel mark</string>
     <string name="grid_page_rail_icon_panel">Extra panel %1$d mark</string>

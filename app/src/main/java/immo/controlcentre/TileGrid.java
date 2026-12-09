@@ -2852,6 +2852,85 @@ final class TileGrid extends ViewGroup {
             return getParent() instanceof View panel ? panel.getWidth() : getMeasuredWidth();
         }
 
+        /** SystemUI's page indicator (OplusQSPageIndicator), drawn from here; null until first needed. */
+        private View stockDots;
+        private boolean stockDotsOn, stockDotsTried;
+        private Method stockDotsCount, stockDotsPosition;
+        private int stockDotsShown = -1;
+
+        void setStockDots(boolean on) {
+            if (stockDotsOn == on) return;
+            stockDotsOn = on;
+            ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                    "Page dots: stock OplusQSPageIndicator " + (on ? "on" : "off"), null);
+            invalidate();
+        }
+
+        private View stockDots() {
+            if (stockDotsTried) return stockDots;
+            stockDotsTried = true;
+            if (getChildCount() == 0 || !(getChildAt(0) instanceof TileGrid grid)) {
+                stockDotsTried = false;
+                return null;
+            }
+            try {
+                Class<?> type = grid.stockClasses.loadClass("com.oplus.systemui.qs.base.widget.OplusQSPageIndicator");
+                stockDots = (View) type.getConstructor(Context.class).newInstance(getContext());
+                stockDotsCount = type.getMethod("setDotsCount", int.class);
+                stockDotsPosition = type.getMethod("setCurrentPosition", float.class, int.class);
+                ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                        "Page dots: using SystemUI OplusQSPageIndicator", null);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                stockDots = null;
+                ControlCentreModule.moduleLog(android.util.Log.WARN, ControlCentreModule.TAG,
+                        "Page dots: stock indicator unavailable, keeping the grid's own dots", unavailable);
+            }
+            return stockDots;
+        }
+
+        /**
+         * Draws the stock page dots under the tiles: the grid's pages, or with the rail on, the rail's panels.
+         * Unlike the grid's own dots they stay, as on the stock control centre. False if they can't be drawn.
+         */
+        private boolean drawStockDots(Canvas canvas, boolean moving) {
+            View dots = stockDots();
+            if (dots == null || getWidth() == 0) return false;
+            if (catalogOpen) return true;
+            boolean panels = stackMode && railShown;
+            int count = panels ? panelCount() : grid().pageCount;
+            if (count <= 1) return true;
+            float position = panels ? panelProgress() : getScrollX() / (float) Math.max(1, grid().pageStep);
+            position = Math.max(0, Math.min(count - 1, position));
+            int index = (int) Math.floor(position);
+            try {
+                if (stockDotsShown != count) {
+                    stockDotsCount.invoke(dots, count);
+                    stockDotsShown = count;
+                }
+                stockDotsPosition.invoke(dots, position - index, index);
+            } catch (ReflectiveOperationException | RuntimeException failed) {
+                stockDots = null;
+                ControlCentreModule.moduleLog(android.util.Log.WARN, ControlCentreModule.TAG,
+                        "Page dots: stock indicator failed, back to the grid's own dots", failed);
+                return false;
+            }
+            dots.measure(MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            int w = dots.getMeasuredWidth(), h = dots.getMeasuredHeight();
+            if (dots.getWidth() != w || dots.getHeight() != h) dots.layout(0, 0, w, h);
+            TileGrid.IndicatorPose anchor = grid().indicatorPose(0);
+            TileGrid.IndicatorPose pose = shadeSwipe && !moving ? grid().indicatorPose(page) : anchor;
+            float x = getScrollX() + (getWidth() - w) / 2f + (shadeSwipe ? pose.horizontal() : 0);
+            float y = anchor.bottom() + indicatorSpace(this) * .47f - h / 2f;
+            int save = pose.alpha() < 1
+                    ? canvas.saveLayerAlpha(x, y, x + w, y + h, Math.round(255 * Math.max(0, pose.alpha())))
+                    : canvas.save();
+            canvas.translate(x, y);
+            dots.draw(canvas);
+            canvas.restoreToCount(save);
+            return true;
+        }
+
         static int indicatorSpace(View view) {
             return Math.round(18 * view.getResources().getDisplayMetrics().density);
         }
@@ -3746,7 +3825,9 @@ final class TileGrid extends ViewGroup {
             canvas.clipRect(left, clip.top, right, catalogOpen ? viewportHeight() : clip.bottom);
             super.dispatchDraw(canvas);
             int pages = grid().pageCount;
-            if (pages > 1 && !catalogOpen && (!railShown || showingView == null) && indicatorAlpha > 0 && getWidth() > 0) {
+            if (stockDotsOn && drawStockDots(canvas, moving)) {
+                // SystemUI's own page dots are drawn instead (설정: 순정 페이지 점).
+            } else if (pages > 1 && !catalogOpen && (!railShown || showingView == null) && indicatorAlpha > 0 && getWidth() > 0) {
                 float step = Math.min(indicatorSpace(this) * .46f, getWidth() / (float) pages);
                 float progress = getScrollX() / (float) grid().pageStep;
                 IndicatorPose anchor = grid().indicatorPose(0);
