@@ -136,6 +136,8 @@ final class TileGrid extends ViewGroup {
     private float folderHoverProgress;
     private final FrameLayout folderHost;
     private final FolderSpring.Api folderSpring;
+    /** The stock detail transition's curves: folders open and close like a stock tile's detail page. */
+    private final StockMotion.Detail folderDetail;
     private FolderPanel openFolder;
     private boolean wideFolders;
     private boolean whiteWideTiles;
@@ -196,6 +198,7 @@ final class TileGrid extends ViewGroup {
         this.preferences = preferences;
         this.folderHost = folderHost;
         folderSpring = FolderSpring.Api.resolve(stockLoader);
+        folderDetail = StockMotion.detail(stockLoader);
         folders = preferences.folders();
         this.remove = remove;
         this.isDeviceLocked = isDeviceLocked;
@@ -1643,7 +1646,7 @@ final class TileGrid extends ViewGroup {
                 if (preview == null) closedRadius = Math.min(anchor.width(), anchor.height()) * .225f;
                 folder.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 drawProgress(0);
-                post(() -> { if (openFolder == this && !closing) motion.animateTo(1); });
+                post(() -> { if (openFolder == this && !closing) motion.animateDetail(1, folderDetail); });
             } else {
                 if (!previousCells.isEmpty() && sizeAnimation == null && !closing) animateReflow();
                 drawProgress(progress);
@@ -2069,7 +2072,7 @@ final class TileGrid extends ViewGroup {
             if (closing || removingCell != null || !previousCells.isEmpty()) return;
             returnMember(-1);
             closing = true;
-            motion.animateTo(0);
+            motion.animateDetail(0, folderDetail);
         }
 
         @Override public boolean dispatchKeyEvent(KeyEvent event) {
