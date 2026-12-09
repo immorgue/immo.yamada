@@ -761,7 +761,10 @@ final class StockExpandedPlayer extends FrameLayout {
         if (outputPage != host || outputDetail != detail || outputClosing) return;
         int height = detail.getHeight();
         int rows = listRows(detail, 0);
-        boolean settled = detail.isLaidOut() && rows > 0 && height > 0 && height == lastHeight;
+        // The stock page sets its width back (to the card's) after it is shown and is given the stock width again
+        // (stockPageWidth): start only once that has happened, or it opened narrow and then widened (리노, 12-09).
+        boolean settled = detail.isLaidOut() && rows > 0 && height > 0 && height == lastHeight
+                && detail.getWidth() == stockPageWidth();
         int nextSteady = settled ? steady + 1 : 0;
         long waited = android.os.SystemClock.uptimeMillis() - since;
         if (nextSteady < 2 && waited < OUTPUT_READY_LIMIT_MS) {
@@ -922,8 +925,8 @@ final class StockExpandedPlayer extends FrameLayout {
             int shift = Math.round(page.getTranslationY());
             int cardTop = -shift, cardBottom = host.getHeight() - shift;
             int pageTop = page.getTop(), pageBottom = page.getBottom();
-            int cardLeft = 0, cardRight = host.getWidth();
-            int pageLeft = page.getLeft(), pageRight = page.getRight();
+            java.util.List<View> cards = new java.util.ArrayList<>();
+            for (int i = 0; i < getChildCount(); i++) if (getChildAt(i) != host) cards.add(getChildAt(i));
             // The frame never goes away: the page's glass is there from the first frame at the card's bounds and
             // only its edges move. What fades is what is inside it: the card's controls out, the page's rows in.
             View[] rows = page instanceof ViewGroup group ? new View[group.getChildCount()] : new View[0];
@@ -935,10 +938,16 @@ final class StockExpandedPlayer extends FrameLayout {
             android.animation.ValueAnimator.AnimatorUpdateListener step = update -> {
                 float t = (float) update.getAnimatedValue();
                 float shown = opening ? ease.getInterpolation(t) : 1f - ease.getInterpolation(t);
-                page.setLeft(Math.round(cardLeft + (pageLeft - cardLeft) * shown));
-                page.setRight(Math.round(cardRight + (pageRight - cardRight) * shown));
-                page.setTop(Math.round(cardTop + (pageTop - cardTop) * shown));
-                page.setBottom(Math.round(cardBottom + (pageBottom - cardBottom) * shown));
+                // Width stays as it is all the way (리노: only the top and bottom move).
+                int top = Math.round(cardTop + (pageTop - cardTop) * shown);
+                int bottom = Math.round(cardBottom + (pageBottom - cardBottom) * shown);
+                page.setTop(top);
+                page.setBottom(bottom);
+                // The card under the page shows only inside the moving frame: closing, its top and bottom come
+                // back with the frame's edges instead of the whole card appearing over it at once.
+                for (View card : cards) {
+                    if (card.getWidth() > 0) card.setClipBounds(new android.graphics.Rect(0, top + shift - card.getTop(), card.getWidth(), bottom + shift - card.getTop()));
+                }
                 page.setAlpha(1f);
                 float inside = Math.max(0f, Math.min(1f, opening ? (t - .15f) / .45f : 1f - t / .45f));
                 for (View row : rows) row.setAlpha(inside);
@@ -953,6 +962,7 @@ final class StockExpandedPlayer extends FrameLayout {
                     if (outputAnimator == animator) outputAnimator = null;
                     page.setAlpha(1f);
                     for (View row : rows) row.setAlpha(1f);
+                    for (View card : cards) card.setClipBounds(null);
                     page.requestLayout();
                     if (!cancelled && end != null) end.run();
                 }
