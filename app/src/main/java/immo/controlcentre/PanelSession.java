@@ -216,6 +216,9 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             updateStockAddButton();
             if (active && !closed) refreshPluginCards(stockEditing);
         };
+        scroll.panelTargeted = target -> {
+            if (active && !closed && railMounted) refreshPluginCards(stockEditing, target);
+        };
         scroll.setStockSettingsButton(findStockView(root, "quicksettings_settings_button"));
         scroll.setId(View.generateViewId());
         scroll.addView(grid, new FrameLayout.LayoutParams(-1, -2));
@@ -451,8 +454,12 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
      * sizes it, or a 2x1 card shows the 4x1 layout of the other one, cut off square.
      */
     private void refreshPluginCards(boolean editing) {
+        refreshPluginCards(editing, railMounted && scroll.showsPanelView() ? scroll.viewOfPanel(scroll.currentPanel()) : null);
+    }
+
+    /** As above, with {@code shownPanel} (null: the main grid) sizing the shared plug-in cards. */
+    private void refreshPluginCards(boolean editing, View shownPanel) {
         boolean mounted = root.isShown() && tilePanel.isShown();
-        View shownPanel = railMounted && scroll.showsPanelView() ? scroll.viewOfPanel(scroll.currentPanel()) : null;
         grid.refreshPluginHosts(mounted, editing, shownPanel == null);
         // A rail panel's plug-in cards (My Devices) are mounted the same way, or they stay blank.
         for (RailPanel panel : railPanels) panel.refreshPluginHosts(mounted, editing, shownPanel == panel);
@@ -1723,6 +1730,14 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     }
 
     private void ensureRailMedia() {
+        if (railMedia != null && !railMedia.usesStockCard() && api.expandedMedia != null && api.expandedMedia.ready()
+                && !(scroll.showsPanelView() && scroll.viewOfPanel(scroll.currentPanel()) == railMedia)) {
+            // The drawn player was only a stand-in until SystemUI's media dialog controller showed up: now the
+            // rail can embed the stock card, as it should.
+            ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                    "Rail media: stock card now available, replacing the drawn player", null);
+            releaseRailMedia();
+        }
         if (railMedia != null || railMediaFailed) return;
         try {
             StockExpandedPlayer stock = StockExpandedPlayer.create(api.expandedMedia, other.getContext());
@@ -1732,9 +1747,12 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             } else {
                 RailExpandedPlayer expanded = new RailExpandedPlayer(other.getContext(), grid::mediaArtworkFor);
                 railMedia = new RailMediaPanel(root.getContext(), expanded, scroll::viewportHeight);
+                ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                        "Rail media: using the drawn player (RailExpandedPlayer) for now", null);
             }
         } catch (RuntimeException | LinkageError error) {
             Log.w(ControlCentreModule.TAG, "Rail media: expanded player unavailable", error);
+            ControlCentreModule.moduleLog(Log.WARN, ControlCentreModule.TAG, "Rail media: expanded player unavailable", error);
             NativeWidgets.StandalonePlayer player = NativeWidgets.StandalonePlayer.create(
                     api.widgets, stub, other.getContext());
             if (player == null) {
