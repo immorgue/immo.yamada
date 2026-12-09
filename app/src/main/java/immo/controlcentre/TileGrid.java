@@ -3262,12 +3262,18 @@ final class TileGrid extends ViewGroup {
             screenCenterX = getScrollX() + display.widthPixels / 2f - screenOffset[0];
             screenCenterY = display.heightPixels / 2f - screenOffset[1];
             float travel = 36 * density;
+            // Tapping into or out of the media panel used to fade the old panel out completely before the new one
+            // came in (immo 1.0.149), so halfway nothing was drawn and the home screen showed (리노, 12-09). The stock
+            // card is drawn in its own layer while panels move (ONextBox PR 77), so cross-fade as ONextBox does.
             boolean involvesNativeMedia = tapSwitching && mediaPage instanceof RailMediaPanel media
                     && media.usesStockCard() && (viewOfPanel(fromPanel) == media || viewOfPanel(toPanel) == media);
-            // Fade through the shade when tapping into or out of native media. Tiles must not show through
-            // the translucent card while its blur samples the shade.
-            float outgoing = involvesNativeMedia ? Math.max(0, 1 - 2 * swap) : 1 - swap;
-            float incoming = involvesNativeMedia ? Math.max(0, 2 * swap - 1) : swap;
+            if (involvesNativeMedia && swap > 0 && swap < 1 && !loggedMediaCrossFade) {
+                loggedMediaCrossFade = true;
+                ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                        "Rail media: tap switch cross-fades with the media panel (no blank frame)", null);
+            }
+            float outgoing = 1 - swap;
+            float incoming = swap;
             stackDrawing = true;
             // Only the tile area shows while panels shrink and swap: nothing spills over the header above it.
             int clip = canvas.save();
@@ -3303,7 +3309,7 @@ final class TileGrid extends ViewGroup {
             return true;
         }
 
-        private boolean loggedMediaLayer;
+        private boolean loggedMediaLayer, loggedMediaCrossFade;
 
         private void drawPanel(Canvas canvas, long drawingTime, int panel, float dy, float alpha,
                                float centerX, float centerY, int width, int viewport) {
