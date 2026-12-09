@@ -454,7 +454,8 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
      * sizes it, or a 2x1 card shows the 4x1 layout of the other one, cut off square.
      */
     private void refreshPluginCards(boolean editing) {
-        refreshPluginCards(editing, railMounted && scroll.showsPanelView() ? scroll.viewOfPanel(scroll.currentPanel()) : null);
+        refreshPluginCards(editing, railMounted && (scroll.showsPanelView() || scroll.switchingPanels())
+                ? scroll.viewOfPanel(scroll.targetPanel()) : null);
     }
 
     /** As above, with {@code shownPanel} (null: the main grid) sizing the shared plug-in cards. */

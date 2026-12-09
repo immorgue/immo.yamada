@@ -55,6 +55,33 @@ final class RailMediaPanel extends FrameLayout {
 
     boolean usesStockCard() { return player instanceof StockExpandedPlayer; }
 
+    private boolean layered;
+
+    /**
+     * The stock card blurs what lies under its title with a ProgressiveBlurOverlay (a background render effect).
+     * Drawn into the rail's own layer while panels move, that effect sees an empty layer and turned into a black
+     * band under the album art (리노, 12-09). Hide those overlays while the card is in a layer, show them at rest.
+     */
+    void setLayered(boolean layered) {
+        if (this.layered == layered || !usesStockCard()) return;
+        this.layered = layered;
+        int found = toggleBlurOverlays(player, layered ? 0f : 1f);
+        ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG, "Rail media: "
+                + (layered ? "hid " : "restored ") + found + " stock title blur overlay(s) for the panel switch", null);
+    }
+
+    private static int toggleBlurOverlays(View view, float alpha) {
+        int found = 0;
+        if (view.getClass().getName().endsWith("ProgressiveBlurOverlay")) {
+            view.setAlpha(alpha);
+            found++;
+        }
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) found += toggleBlurOverlays(group.getChildAt(i), alpha);
+        }
+        return found;
+    }
+
     /** Told when the stock output page opens over the card (true) or closes (false). */
     void setOutputShownListener(java.util.function.Consumer<Boolean> listener) {
         if (player instanceof StockExpandedPlayer stock) stock.setOutputShownListener(listener);

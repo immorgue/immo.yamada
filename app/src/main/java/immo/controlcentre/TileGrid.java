@@ -3083,6 +3083,21 @@ final class TileGrid extends ViewGroup {
         /** True while a rail panel view (media or extra panel) is on screen instead of the main grid. */
         boolean showsPanelView() { return stackMode && showingView != null; }
 
+        /**
+         * The panel the rail is heading to while a swap runs or a release is pending, else the one on screen. Plug-in
+         * cards are sized for this panel: sized for the panel still on screen, the main card took My Devices back
+         * right after the rail panel had taken it (log 15:20, two moves 15 ms apart), and showed it squared.
+         */
+        int targetPanel() {
+            if (pendingPanel >= 0) return pendingPanel;
+            if (swapAnimator != null && swapAnimator.isRunning()) return toPanel;
+            return currentPanel();
+        }
+
+        boolean switchingPanels() {
+            return stackMode && (pendingPanel >= 0 || swapAnimator != null && swapAnimator.isRunning());
+        }
+
         int currentPanel() { return showingView != null ? panelOfView(showingView) : panelOfPage(page); }
 
         /** Position in panels, for the rail's marks. */
@@ -3194,7 +3209,10 @@ final class TileGrid extends ViewGroup {
         }
 
         private void commitPanel(int panel) {
-            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) media.setTransitionAlpha(1f);
+            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) {
+                media.setTransitionAlpha(1f);
+                media.setLayered(false);
+            }
             View view = viewOfPanel(panel);
             showingView = view;
             updatePanelTouch();
@@ -3237,7 +3255,10 @@ final class TileGrid extends ViewGroup {
             swap = 1;
             stackScale = 1;
             pendingPanel = -1;
-            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) media.setTransitionAlpha(1f);
+            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) {
+                media.setTransitionAlpha(1f);
+                media.setLayered(false);
+            }
         }
 
         @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
@@ -3341,8 +3362,10 @@ final class TileGrid extends ViewGroup {
             boolean stockCard = view instanceof RailMediaPanel media && media.usesStockCard();
             if (stockCard && shrink <= 0 && alpha >= 1) {
                 view.setTransitionAlpha(1f);
+                ((RailMediaPanel) view).setLayered(false);
             } else if (stockCard) {
                 view.setTransitionAlpha(1f);
+                ((RailMediaPanel) view).setLayered(true);
                 if (!loggedMediaLayer) {
                     loggedMediaLayer = true;
                     ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,

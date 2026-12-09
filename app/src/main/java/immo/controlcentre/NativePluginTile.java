@@ -658,8 +658,8 @@ final class NativePluginTile implements TileSource {
             if (tile == null || api.sizing() == null || resizePreview != null) return;
             if (LIVE_HOST.get(plugin) != this && owner != null) {
                 if (takeLivePanel()) {
-                    RailPanel.trace("My Devices: live panel moved to the " + (local != null ? "rail" : "main")
-                            + " card, size " + requestedSize.columns() + "x" + requestedSize.rows());
+                    RailPanel.trace("My Devices: live panel moved to the card on screen"
+                            + ", size " + requestedSize.columns() + "x" + requestedSize.rows());
                     applySize(requestedSize);
                     actualCardRight = actualCardBottom = 0;
                     requestLayout();
