@@ -931,6 +931,12 @@ final class StockExpandedPlayer extends FrameLayout {
             int shift = Math.round(page.getTranslationY());
             int cardTop = -shift, cardBottom = host.getHeight() - shift;
             int pageTop = page.getTop(), pageBottom = page.getBottom();
+            int cardLeft = 0, cardRight = host.getWidth();
+            int pageLeft = page.getLeft(), pageRight = page.getRight();
+            // The frame never goes away: the page's glass is there from the first frame at the card's bounds and
+            // only its edges move. What fades is what is inside it: the card's controls out, the page's rows in.
+            View[] rows = page instanceof ViewGroup group ? new View[group.getChildCount()] : new View[0];
+            for (int i = 0; i < rows.length; i++) rows[i] = ((ViewGroup) page).getChildAt(i);
             android.animation.ValueAnimator animator = android.animation.ValueAnimator.ofFloat(0f, 1f);
             outputAnimator = animator;
             animator.setDuration(duration);
@@ -938,9 +944,13 @@ final class StockExpandedPlayer extends FrameLayout {
             android.animation.ValueAnimator.AnimatorUpdateListener step = update -> {
                 float t = (float) update.getAnimatedValue();
                 float shown = opening ? ease.getInterpolation(t) : 1f - ease.getInterpolation(t);
+                page.setLeft(Math.round(cardLeft + (pageLeft - cardLeft) * shown));
+                page.setRight(Math.round(cardRight + (pageRight - cardRight) * shown));
                 page.setTop(Math.round(cardTop + (pageTop - cardTop) * shown));
                 page.setBottom(Math.round(cardBottom + (pageBottom - cardBottom) * shown));
-                page.setAlpha(Math.max(0f, Math.min(1f, opening ? t / .3f : (1f - t) / .3f)));
+                page.setAlpha(1f);
+                float inside = Math.max(0f, Math.min(1f, opening ? (t - .15f) / .45f : 1f - t / .45f));
+                for (View row : rows) row.setAlpha(inside);
             };
             animator.addUpdateListener(step);
             animator.addListener(new android.animation.AnimatorListenerAdapter() {
@@ -951,6 +961,7 @@ final class StockExpandedPlayer extends FrameLayout {
                 @Override public void onAnimationEnd(android.animation.Animator animation) {
                     if (outputAnimator == animator) outputAnimator = null;
                     page.setAlpha(1f);
+                    for (View row : rows) row.setAlpha(1f);
                     page.requestLayout();
                     if (!cancelled && end != null) end.run();
                 }
