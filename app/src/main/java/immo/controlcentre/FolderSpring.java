@@ -39,7 +39,7 @@ final class FolderSpring {
     private final Consumer<Float> frame;
     private final Runnable settled;
     private final float bounce, response;
-    private Object animation;
+    private Object animation, force;
     private ValueAnimator fallback;
     private float value;
 
@@ -118,6 +118,9 @@ final class FolderSpring {
             if (timed != null) timed.cancel();
             try {
                 if (animation == null) startNative();
+                // Closing settles without the bounce: overshooting below 0 made a folder shrink a little too far
+                // and spring back into place at the very end (리노's video, 12-10). Opening keeps its bounce.
+                api.bounce().invoke(force, target < value ? 0f : bounce);
                 api.animate().invoke(animation, target);
                 return;
             } catch (ReflectiveOperationException | RuntimeException error) {
@@ -130,7 +133,8 @@ final class FolderSpring {
         if (old != null) old.cancel();
         fallback = ValueAnimator.ofFloat(value, target);
         fallback.setDuration(320);
-        fallback.setInterpolator(new OvershootInterpolator(.85f));
+        fallback.setInterpolator(target < value ? new android.view.animation.DecelerateInterpolator(1.6f)
+                : new OvershootInterpolator(.85f));
         fallback.addUpdateListener(animator -> render((float) animator.getAnimatedValue()));
         fallback.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator animator) {
@@ -145,6 +149,7 @@ final class FolderSpring {
 
     private void startNative() throws ReflectiveOperationException {
         Object force = api.force().newInstance();
+        this.force = force;
         api.bounce().invoke(force, bounce);
         api.response().invoke(force, response);
         Object next = api.animation().newInstance(api.holder().newInstance());
