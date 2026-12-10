@@ -92,6 +92,7 @@ final class TileGrid extends ViewGroup {
     private final RectF dragStart = new RectF();
     private final Map<TileLayout.Span, List<TileLayout.Cell>> resizeChoices = new LinkedHashMap<>();
     private boolean editing;
+    private final java.util.Set<String> gripCornerLogged = new java.util.HashSet<>();
     private boolean listening;
     private boolean animateLayout;
     private int unit;
@@ -4381,6 +4382,9 @@ final class TileGrid extends ViewGroup {
             float heightProgress = clampedProgress((bodyHeight - unit) / (float) pitch());
             float corner = Math.min(getWidth(), bodyHeight)
                     * (.5f - .28f * Math.min(widthProgress, heightProgress));
+            // The tile's own outline at its size: a circle at 1x1, a capsule when wide or tall, and the stock square
+            // corner at 2x2. It moves with the finger while resizing.
+            final float shapeCorner = corner;
             TileLayout.Span current = this == gesture && resizing ? snap : renderedSpan;
             float requested = configuredRadius(current, getWidth(), bodyHeight);
             float configuredWideRadius = configuredRadius(TileLayout.Span.WIDE, getWidth(), bodyHeight);
@@ -4397,6 +4401,13 @@ final class TileGrid extends ViewGroup {
                     if (renderer == nativeView) corner = applied;
                 }
                 applyCompactIconScale(rendererContent[0], renderers[0]);
+                // The radius a stock renderer reports can be its 1x1 circle one: the grip then sat inside a 2x2
+                // tile and, while the tile grew, reached the corner only late (리노, 12-10). Never place it further
+                // in than the tile's own outline.
+                if (corner > shapeCorner + .5f) {
+                    logGripCorner(current, corner, shapeCorner);
+                    corner = shapeCorner;
+                }
             } else if (source instanceof NativeWidgets.Media media && nativeView != null) {
                 corner = media.cornerRadius(nativeView, requested, corner);
             } else if (source instanceof NativeWidgets.SliderCard card && nativeView != null) {
@@ -4414,6 +4425,14 @@ final class TileGrid extends ViewGroup {
                 tile.layoutCompactSurface(compactSurface, material.getWidth(), bodyHeight, radius);
             }
             grip.followCorner(Math.max(dp(2), corner));
+        }
+
+        /** LSPosed log, once per tile size, when the stock radius would have put the resize grip inside the tile. */
+        private void logGripCorner(TileLayout.Span span, float reported, float shape) {
+            if (!editing || !gripCornerLogged.add(String.valueOf(span))) return;
+            ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG, "Resize grip: " + span
+                    + " stock radius " + Math.round(reported) + " px is past the tile outline (" + Math.round(shape)
+                    + " px); grip follows the outline", null);
         }
 
         /** SystemUI's own tile press (PressFeedbackHelper.QsTilePressFeedback) on this tile's surface. */
