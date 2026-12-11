@@ -239,13 +239,17 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     @Override public boolean onPreDraw() {
         if (closed) return true;
         try {
+            if (!enabled) {
+                reportGridStatus("disabled in remote preferences");
+                deactivate();
+                return true;
+            }
             // Back gesture or swipe-up: close an expanded folder together with the panel.
             if (api.closing.getBoolean(controller)) {
                 grid.collapseFolderForPanelClose(!api.editing.getBoolean(controller));
             }
             String blocked = null;
-            if (!enabled) blocked = "disabled in remote preferences";
-            else if (isLockScreenShowing() && api.unlockFromQuickSettings == null) {
+            if (isLockScreenShowing() && api.unlockFromQuickSettings == null) {
                 blocked = "stock panel on secure lock screen";
             }
             else if (api.disabled.getBoolean(controller)) blocked = "quick settings disabled by SystemUI";
