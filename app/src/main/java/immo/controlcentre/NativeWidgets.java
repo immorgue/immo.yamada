@@ -726,8 +726,8 @@ final class NativeWidgets {
 
         @Override public void start(Consumer<State> observer) {
             listening = true;
-            String label = brightness ? NativeTile.localized(context, "Brightness", "Яркость")
-                    : NativeTile.localized(context, "Volume", "Громкость");
+            String label = brightness ? NativeTile.localized(context, "Brightness", "Яркость", "亮度", "밝기")
+                    : NativeTile.localized(context, "Volume", "Громкость", "音量", "볼륨");
             observer.accept(new State(label, "", null, brightness ? "☀︎" : "◖))",
                     0xff434b55, 1, false, false));
             updateListening();
@@ -801,9 +801,8 @@ final class NativeWidgets {
         @Override public void start(Consumer<State> observer) {
             brightness.start(state -> { });
             volume.start(state -> { });
-            String language = context.getResources().getConfiguration().getLocales().get(0).getLanguage();
-            String label = language.equals("ko") ? "밝기 및 볼륨"
-                    : NativeTile.localized(context, "Brightness and volume", "Яркость и громкость");
+            String label = NativeTile.localized(context, "Brightness and volume", "Яркость и громкость",
+                    "亮度和音量", "밝기 및 볼륨");
             observer.accept(new State(label, "", null, "☀︎", 0xff434b55, 1, false, false));
         }
 

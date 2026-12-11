@@ -461,8 +461,8 @@ final class PageRail extends View {
             if (outgoingIcon.equals("dot")) canvas.drawCircle(x, cy, size * .5f, marks);
             else drawIcon(canvas, outgoingIcon, x, cy, size);
         }
-        if (settling || tracking || scrubAnimator != null && scrubAnimator.isRunning()) postInvalidateOnAnimation();
-        else lastFrame = 0;
+        if (settling || actionArmed && actionReveal < 1f) postInvalidateOnAnimation();
+        else if (!tracking) lastFrame = 0;
     }
 
     private void drawActionMark(Canvas canvas, boolean delete, float markX, float x, float y, float actionReveal) {

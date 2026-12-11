@@ -1255,12 +1255,12 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             }
         }
         float cascade = api.closing.getBoolean(controller) ? 1 : openingCascade;
-        grid.mirrorVerticalRows(nativeRows, cascade);
-        // The extra panels and the media panel moved only as a whole (the pager's pose) and stood still while the
-        // main panel's rows followed the stock pull and rebound: give them the same row motion.
-        for (RailPanel panel : railPanels) panel.mirrorVerticalRows(nativeRows, cascade);
-        if (railMedia != null) mirrorMediaPanel(nativeRows);
-        scroll.onVerticalPoseChanged();
+        if (scroll.drawsPanel(grid)) grid.mirrorVerticalRows(nativeRows, cascade);
+        for (RailPanel panel : railPanels) {
+            if (scroll.drawsPanel(panel)) panel.mirrorVerticalRows(nativeRows, cascade);
+        }
+        if (railMedia != null && scroll.drawsPanel(railMedia)) mirrorMediaPanel(nativeRows);
+        scroll.onVerticalPoseChanged(true);
         if (!animationBound && !nativeRows.isEmpty()) {
             animationBound = true;
             Log.i(ControlCentreModule.TAG, "Native vertical row poses bound to grid");
@@ -1319,7 +1319,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             railMedia.setScaleY(1);
             railMedia.setAlpha(1);
         }
-        scroll.onVerticalPoseChanged();
+        scroll.onVerticalPoseChanged(false);
     }
 
     private void activate() {

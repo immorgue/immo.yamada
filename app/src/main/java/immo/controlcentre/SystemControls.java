@@ -91,10 +91,10 @@ final class SystemControls {
             playing = state != null && state.getState() == PlaybackState.STATE_PLAYING;
             String title = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_TITLE);
             String artist = metadata == null ? null : metadata.getString(MediaMetadata.METADATA_KEY_ARTIST);
-            if (title == null || title.isBlank()) title = NativeTile.localized(context, "Media", "Плеер");
+            if (title == null || title.isBlank()) title = NativeTile.localized(context, "Media", "Плеер", "媒体", "미디어");
             if (artist == null || artist.isBlank()) artist = playing
-                    ? NativeTile.localized(context, "Playing", "Воспроизведение")
-                    : NativeTile.localized(context, "Not playing", "Нет воспроизведения");
+                    ? NativeTile.localized(context, "Playing", "Воспроизведение", "正在播放", "재생 중")
+                    : NativeTile.localized(context, "Not playing", "Нет воспроизведения", "未在播放", "재생 중인 미디어 없음");
             observer.accept(new State(title, artist, null, playing ? "Ⅱ" : "▶",
                     0xff2869b7, playing ? 2 : 1, false, false));
         }

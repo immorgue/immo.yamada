@@ -864,6 +864,7 @@ final class NativeTile implements TileSource {
     static String onText(Context context) {
         switch (language(context)) {
             case "ko": return "켬";
+            case "zh": return "已开启";
             case "ru": return "Вкл.";
             case "en": return "On";
             default: break;
@@ -890,13 +891,18 @@ final class NativeTile implements TileSource {
     private static String unavailableText(Context context) {
         switch (language(context)) {
             case "ko": return "사용할 수 없음";
+            case "zh": return "不可用";
             case "ru": return "Недоступно";
             default: return "Unavailable";
         }
     }
 
-    static String localized(Context context, String english, String russian) {
-        return context.getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru")
-                ? russian : english;
+    static String localized(Context context, String english, String russian, String chinese, String korean) {
+        return switch (language(context)) {
+            case "ru" -> russian;
+            case "zh" -> chinese;
+            case "ko" -> korean;
+            default -> english;
+        };
     }
 }

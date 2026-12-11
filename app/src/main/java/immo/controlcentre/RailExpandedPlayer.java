@@ -518,7 +518,8 @@ final class RailExpandedPlayer extends View {
         int color = subtitle.getColor();
         float size = subtitle.getTextSize();
         subtitle.setTextSize(13 * scaled);
-        subtitle.setColor(Color.WHITE);
+        int outputColor = controller != null ? Color.WHITE : 0x73ffffff;
+        subtitle.setColor(outputColor);
         subtitle.setTextAlign(Paint.Align.LEFT);
         float iconSize = 21 * dp, gap = 6 * dp, padStart = 9 * dp, padEnd = 15 * dp, half = 18 * dp;
         float pillW = padStart + iconSize + gap + subtitle.measureText(output) + padEnd;
@@ -526,7 +527,7 @@ final class RailExpandedPlayer extends View {
         paint.setColor(touchTarget == TARGET_OUTPUT ? 0x40ffffff : 0x1fffffff);
         canvas.drawRoundRect(rect, half, half, paint);
         float textLeft = rect.left + padStart + iconSize + gap;
-        drawOutputIcon(canvas, rect.left + padStart + iconSize / 2, outputY, iconSize / 2);
+        drawOutputIcon(canvas, rect.left + padStart + iconSize / 2, outputY, iconSize / 2, outputColor);
         canvas.drawText(output, textLeft, outputY - (subtitle.descent() + subtitle.ascent()) / 2, subtitle);
         subtitle.setTextSize(size);
         subtitle.setColor(color);
@@ -665,8 +666,8 @@ final class RailExpandedPlayer extends View {
     }
 
     /** The stock media output mark: broadcast rings over a small triangle, inside a thin circle. */
-    private void drawOutputIcon(Canvas canvas, float x, float y, float r) {
-        paint.setColor(Color.WHITE);
+    private void drawOutputIcon(Canvas canvas, float x, float y, float r, int color) {
+        paint.setColor(color);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
         paint.setStrokeWidth(r * .12f);
@@ -704,13 +705,13 @@ final class RailExpandedPlayer extends View {
         return String.format(java.util.Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
     }
 
-    private boolean korean() {
-        return "ko".equals(getResources().getConfiguration().getLocales().get(0).getLanguage());
+    private CharSequence noMediaText() {
+        return NativeTile.localized(getContext(), "Not playing", "Нет воспроизведения", "未在播放", "재생 중인 미디어 없음");
     }
 
-    private CharSequence noMediaText() { return korean() ? "재생 중인 미디어 없음" : "Not playing"; }
-
-    private CharSequence outputText() { return korean() ? "미디어 출력" : "Media output"; }
+    private CharSequence outputText() {
+        return NativeTile.localized(getContext(), "Media output", "Вывод звука", "媒体输出", "미디어 출력");
+    }
 
     // ---- Touch ----
 
@@ -762,7 +763,9 @@ final class RailExpandedPlayer extends View {
         if (art.contains(x, y) && y < art.bottom - 40 * dp) return TARGET_ART;
         if (Math.abs(y - progressY) < slop && x > contentLeft - slop && x < contentRight + slop) return TARGET_PROGRESS;
         if (Math.abs(y - volumeY) < slop && x > volumeBarLeft - slop && x < volumeBarRight + slop) return TARGET_VOLUME;
-        if (Math.abs(y - outputY) < slop) return Math.abs(x - getWidth() / 2f) < 80 * dp ? TARGET_OUTPUT : -1;
+        if (Math.abs(y - outputY) < slop) {
+            return controller != null && Math.abs(x - getWidth() / 2f) < 80 * dp ? TARGET_OUTPUT : -1;
+        }
         if (Math.abs(y - controlsY) < 34 * dp) {
             float step = (contentRight - contentLeft) / 4;
             float[] centers = {contentLeft + 8 * dp, contentLeft + step, getWidth() / 2f, contentRight - step,
@@ -786,13 +789,12 @@ final class RailExpandedPlayer extends View {
     }
 
     private void perform(int target, float x) {
-        if (target < 0) return;
+        if (target < 0 || controller == null) return;
         if (target == TARGET_OUTPUT) {
             performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
             openOutput();
             return;
         }
-        if (controller == null) return;
         MediaController.TransportControls transport = controller.getTransportControls();
         try {
             switch (target) {
@@ -824,12 +826,11 @@ final class RailExpandedPlayer extends View {
 
     /** Opens the stock media output picker for the playing app. */
     private void openOutput() {
-        String packageName = controller != null ? controller.getPackageName() : getContext().getPackageName();
         try {
             Intent intent = new Intent("com.android.systemui.action.LAUNCH_MEDIA_OUTPUT_DIALOG")
                     .setPackage("com.android.systemui")
-                    .putExtra("package_name", packageName);
-            if (controller != null) intent.putExtra("key_media_session_token", controller.getSessionToken());
+                    .putExtra("package_name", controller.getPackageName())
+                    .putExtra("key_media_session_token", controller.getSessionToken());
             getContext().sendBroadcast(intent);
         } catch (RuntimeException error) {
             Log.w(ControlCentreModule.TAG, "Rail media: unable to open media output", error);

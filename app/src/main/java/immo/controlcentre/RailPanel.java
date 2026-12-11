@@ -82,14 +82,16 @@ final class RailPanel extends FrameLayout {
         addView(emptyHint, new LayoutParams(-1, -2, Gravity.CENTER));
     }
 
-    /** Texts follow the system language: Korean, Chinese or English. */
+    /** The rail is drawn inside SystemUI and follows the language of that process. */
     private CharSequence label(String key) {
-        String language = getResources().getConfiguration().getLocales().get(0).getLanguage();
-        boolean ko = "ko".equals(language), zh = "zh".equals(language);
+        Context context = getContext();
         return switch (key) {
-            case "rail_panel_add_tiles" -> ko ? "+ 타일 추가" : zh ? "+ 添加磁贴" : "+ Add tiles";
-            case "rail_panel_media" -> ko ? "미디어 플레이어" : zh ? "媒体播放器" : "Media player";
-            default -> ko ? "편집에서 타일을 추가하세요" : zh ? "在编辑中添加磁贴" : "Add tiles in edit mode";
+            case "rail_panel_add_tiles" ->
+                    NativeTile.localized(context, "+ Add tiles", "+ Добавить плитки", "+ 添加磁贴", "+ 타일 추가");
+            case "rail_panel_media" ->
+                    NativeTile.localized(context, "Media player", "Плеер", "媒体播放器", "미디어 플레이어");
+            default -> NativeTile.localized(context, "Add tiles in edit mode", "Добавьте плитки в режиме редактирования",
+                    "在编辑模式下添加磁贴", "편집 모드에서 타일을 추가하세요");
         };
     }
 
@@ -264,7 +266,6 @@ final class RailPanel extends FrameLayout {
         if (sheet != null) return;
         Context context = getContext();
         float density = getResources().getDisplayMetrics().density;
-        boolean ko = "ko".equals(getResources().getConfiguration().getLocales().get(0).getLanguage());
         sheet = new FrameLayout(context);
         sheet.setClickable(true);
         sheet.setOnClickListener(view -> hideSheet());
@@ -283,7 +284,8 @@ final class RailPanel extends FrameLayout {
         body.setPadding(pad, Math.round(22 * density), pad, Math.round(12 * density));
 
         TextView heading = new TextView(context);
-        heading.setText(ko ? "추가할 타일을 탭하세요" : "Tap a tile to add it");
+        heading.setText(NativeTile.localized(context, "Tap a tile to add it", "Нажмите на плитку, чтобы добавить её",
+                "点击要添加的磁贴", "추가할 타일을 탭하세요"));
         heading.setTextColor(Color.WHITE);
         heading.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         heading.setGravity(Gravity.CENTER);

@@ -134,6 +134,9 @@ final class TileGrid extends ViewGroup {
     private boolean folderDropArmed;
     private TileView folderFlight;
     private FolderCreation pendingFolderCreation;
+    private FolderExit pendingFolderExit;
+
+    private record FolderExit(TileView tile, RectF origin) {}
 
     private record FolderCreation(String id, RectF first, RectF second) {}
     private TileView presentedFolderTarget, presentedFolderDrag;
@@ -579,10 +582,15 @@ final class TileGrid extends ViewGroup {
     }
 
     @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        FolderExit exit = pendingFolderExit;
+        pendingFolderExit = null;
         for (TileView view : views) {
-            if (view != gesture && view != folderFlight) view.place(view.destination, animateLayout);
+            if (view != gesture && view != folderFlight) {
+                view.place(view.destination, animateLayout && (exit == null || view != exit.tile()));
+            }
         }
         animateLayout = false;
+        if (exit != null && views.contains(exit.tile())) animateFolderExit(exit);
     }
 
     private void saveLayout() {
@@ -1282,7 +1290,7 @@ final class TileGrid extends ViewGroup {
         post(() -> submit(installedSources));
     }
 
-    private void extractFolderTile(String folderId, TileView member, TileLayout.Cell destination) {
+    private void extractFolderTile(String folderId, TileView member, TileLayout.Cell destination, RectF origin) {
         if (!editing || tiles.get(member.source.id()) != member) {
             diag("Folder drop: not extracted, editing=" + editing);
             return;
@@ -1301,12 +1309,35 @@ final class TileGrid extends ViewGroup {
         List<TileLayout.Cell> placements = layout.afterMove(occupied, member.cell, destination);
         diag("Folder drop: " + member.source.id() + " from " + member.cell + " to " + destination
                 + (placements == null ? " has no room" : ""));
-        if (placements == null) return;
-        for (int i = 0; i < views.size(); i++) views.get(i).cell = placements.get(i);
-        member.manuallyPlaced = true;
-        saveLayout();
+        if (placements != null) {
+            for (int i = 0; i < views.size(); i++) views.get(i).cell = placements.get(i);
+            member.manuallyPlaced = true;
+            saveLayout();
+        }
+        pendingFolderExit = new FolderExit(member, origin);
         animateLayout = true;
         requestLayout();
+    }
+
+    private void animateFolderExit(FolderExit exit) {
+        TileView view = exit.tile();
+        if (view.getWidth() == 0 || view.material.getHeight() == 0 || exit.origin().isEmpty()) return;
+        RectF start = exit.origin();
+        int[] gridOrigin = new int[2];
+        getLocationOnScreen(gridOrigin);
+        folderFlight = view;
+        view.setPivotX(0);
+        view.setPivotY(0);
+        view.setTranslationX(start.left - gridOrigin[0] - view.getLeft());
+        view.setTranslationY(start.top - gridOrigin[1] - view.getTop());
+        view.setScaleX(start.width() / view.getWidth());
+        view.setScaleY(start.height() / view.material.getHeight());
+        view.animate().translationX(0).translationY(0).scaleX(1).scaleY(1).setDuration(240)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> {
+                    if (folderFlight == view) cancelFolderFlight();
+                }).start();
+        if (getParent() instanceof Pager pager) pager.invalidate();
     }
 
     private static void diag(String text) {
@@ -1437,7 +1468,7 @@ final class TileGrid extends ViewGroup {
             setFocusableInTouchMode(true);
             setClickable(true);
             setWillNotDraw(false);
-            setAccessibilityPaneTitle(localized("Folder", "Папка"));
+            setAccessibilityPaneTitle(localized("Folder", "Папка", "文件夹", "폴더"));
             motion = new FolderSpring(folderSpring, this::drawProgress, this::onFolderMotionSettled);
 
             preview = folder.nativeView instanceof FolderPreview rendered ? rendered : null;
@@ -1535,7 +1566,7 @@ final class TileGrid extends ViewGroup {
             button.setShape(android.graphics.drawable.GradientDrawable.OVAL);
             button.setColor(0xffe5eeff);
             extract.setBackground(button);
-            extract.setContentDescription(localized("Take out of folder", "Убрать из папки"));
+            extract.setContentDescription(localized("Take out of folder", "Убрать из папки", "移出文件夹", "폴더에서 꺼내기"));
             extract.setOnClickListener(v -> animateExtraction(cell, member));
             cell.addView(extract, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP | Gravity.LEFT));
         }
@@ -1595,9 +1626,9 @@ final class TileGrid extends ViewGroup {
 
         private void rememberCellPositions(FrameLayout removed) {
             previousCells.clear();
+            getLocationOnScreen(origin);
             for (FrameLayout cell : cells) {
                 if (cell == removed) continue;
-                getLocationOnScreen(origin);
                 cell.getLocationOnScreen(location);
                 previousCells.put(cell, new Rect(location[0] - origin[0], location[1] - origin[1], 0, 0));
             }
@@ -1622,6 +1653,8 @@ final class TileGrid extends ViewGroup {
                 cell.getLocationOnScreen(location);
                 delta.left -= location[0] - origin[0];
                 delta.top -= location[1] - origin[1];
+                cell.setTranslationX(delta.left);
+                cell.setTranslationY(delta.top);
             }
             float startWidth = animatedWidth, startHeight = animatedHeight;
             sizeAnimation = ValueAnimator.ofFloat(0f, 1f);
@@ -1957,8 +1990,9 @@ final class TileGrid extends ViewGroup {
                 closeFolder();
                 return;
             }
+            RectF origin = draggedBounds(member);
             closeFolder(false);
-            extractFolderTile(folder.source.id(), member, destination);
+            extractFolderTile(folder.source.id(), member, destination, origin);
         }
 
         private void scheduleEdgePage(float x) {
@@ -2018,10 +2052,26 @@ final class TileGrid extends ViewGroup {
             return best != null ? best : under;
         }
 
+        private RectF draggedBounds(TileView member) {
+            member.material.getLocationOnScreen(location);
+            float width = member.material.getWidth() * member.getScaleX() * member.pageContent.getScaleX();
+            float height = member.material.getHeight() * member.getScaleY() * member.pageContent.getScaleY();
+            return new RectF(location[0], location[1], location[0] + width, location[1] + height);
+        }
+
         private void returnMember(int target) {
             TileView member = dragged;
             FrameLayout cell = originalCell;
             if (member == null || cell == null) return;
+            if (target >= 0) {
+                rememberCellPositions(cell);
+                getLocationOnScreen(origin);
+                RectF start = draggedBounds(member);
+                previousCells.put(cell, new Rect(Math.round(start.left) - origin[0],
+                        Math.round(start.top) - origin[1], 0, 0));
+                animatedWidth = card.getWidth();
+                animatedHeight = card.getHeight();
+            }
             if (dragWidthMotion != null) dragWidthMotion.cancel();
             dragWidthMotion = null;
             dragged = null;
@@ -2037,6 +2087,7 @@ final class TileGrid extends ViewGroup {
             cell.addView(member, 0, new FrameLayout.LayoutParams(-1, -1));
             int from = cells.indexOf(cell);
             if (target >= 0 && target != from) swapMembers(from, target);
+            if (target >= 0) requestLayout();
             drawProgress(progress);
         }
 
@@ -2055,11 +2106,6 @@ final class TileGrid extends ViewGroup {
             }
             java.util.Collections.swap(cells, from, to);
             java.util.Collections.swap(members, from, to);
-            for (int index : new int[]{from, to}) {
-                TileView member = members.get(index);
-                member.releaseNativeView();
-                prepareMemberRenderer(member);
-            }
             String id = folder.source.id();
             List<String> stored = new ArrayList<>(folders.get(id));
             List<String> ordered = members.stream().map(member -> member.source.id()).toList();
@@ -2160,7 +2206,7 @@ final class TileGrid extends ViewGroup {
         @Override public boolean reuseViewOnResize() { return true; }
         @Override public boolean nativeTouch(TileLayout.Span span) { return true; }
         @Override public void start(Consumer<State> observer) {
-            observer.accept(new State(localized("Folder", "Папка"), "", null, "", 0, 1, false, false));
+            observer.accept(new State(localized("Folder", "Папка", "文件夹", "폴더"), "", null, "", 0, 1, false, false));
         }
         @Override public void stop() {}
         @Override public void click(View view) { if (view instanceof TileView tile) showFolder(tile); }
@@ -2202,7 +2248,7 @@ final class TileGrid extends ViewGroup {
             surface = nativeTile == null ? null : nativeTile.createSquareSurface();
             if (surface != null) addView(surface, new FrameLayout.LayoutParams(-1, -1));
             expand = new View(getContext());
-            expand.setContentDescription(localized("Open folder", "Открыть папку"));
+            expand.setContentDescription(localized("Open folder", "Открыть папку", "打开文件夹", "폴더 열기"));
             expand.setOnClickListener(v -> {
                 TileView folder = tiles.get(id);
                 if (folder != null) showFolder(folder);
@@ -2502,6 +2548,7 @@ final class TileGrid extends ViewGroup {
     }
 
     private void cancelFolderFlight() {
+        pendingFolderExit = null;
         TileView view = folderFlight;
         if (view == null) return;
         folderFlight = null;
@@ -2510,6 +2557,7 @@ final class TileGrid extends ViewGroup {
         view.setTranslationY(0);
         view.setScaleX(1);
         view.setScaleY(1);
+        view.resetPivot();
         view.setAlpha(1);
         requestLayout();
         if (getParent() instanceof Pager pager) pager.invalidate();
@@ -2730,9 +2778,8 @@ final class TileGrid extends ViewGroup {
                 y + spanPixels(cell.span().rows()) - inset, dp(18), dp(18), emptyCell);
     }
 
-    private String localized(String english, String russian) {
-        return getResources().getConfiguration().getLocales().get(0).getLanguage().equals("ru")
-                ? russian : english;
+    private String localized(String english, String russian, String chinese, String korean) {
+        return NativeTile.localized(getContext(), english, russian, chinese, korean);
     }
 
     static final class Pager extends FrameLayout {
@@ -2985,6 +3032,19 @@ final class TileGrid extends ViewGroup {
             return stackActive() ? stackPosition : currentPanel();
         }
 
+        boolean drawsPanel(View panel) {
+            if (!stackMode || !stackActive()) {
+                return panel == (showsPanelView() ? showingView : grid());
+            }
+            return stackPanelView(toPanel) == panel
+                    || swap < 1f && fromPanel != toPanel && stackPanelView(fromPanel) == panel;
+        }
+
+        private View stackPanelView(int panel) {
+            View view = viewOfPanel(panel);
+            return view != null ? view : grid();
+        }
+
         private boolean stackActive() {
             return tapSwitching || stackScale < 1 || stackScaleAnimator != null && stackScaleAnimator.isRunning();
         }
@@ -3180,11 +3240,11 @@ final class TileGrid extends ViewGroup {
                 canvas.restoreToCount(clip);
                 stackDrawing = false;
             }
-            // Live content: the views keep updating (media progress and so on) while the panel is small.
-            postInvalidateOnAnimation();
         }
 
         private final RectF contentBox = new RectF();
+        private final RectF fadeBounds = new RectF();
+        private boolean followingVerticalPose;
         private final int[] screenOffset = new int[2];
         private float screenCenterX, screenCenterY;
 
@@ -3228,8 +3288,16 @@ final class TileGrid extends ViewGroup {
             }
             // A transformed stock blur must not sample directly through the shade to the window behind it.
             if (isolateMedia || alpha < 1f) {
-                canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
-                        viewport + margin, Math.round(255 * alpha));
+                fadeBounds.set(getScrollX() - margin, -margin, getScrollX() + width + margin, viewport + margin);
+                // Keep the full backing layer for stock blur, row overshoot and editor controls.
+                if (!isolateMedia && !followingVerticalPose && !grid().editing
+                        && contentBounds(view, gridPage, contentBox)) {
+                    contentBox.offset(getScrollX(), 0);
+                    contentBox.inset(-margin, -margin);
+                    fadeBounds.intersect(contentBox);
+                }
+                canvas.saveLayerAlpha(fadeBounds.left, fadeBounds.top, fadeBounds.right, fadeBounds.bottom,
+                        Math.round(255 * alpha));
             }
             if (view != null) {
                 drawChild(canvas, view, drawingTime);
@@ -3585,7 +3653,8 @@ final class TileGrid extends ViewGroup {
             indicatorFade.start();
         }
 
-        void onVerticalPoseChanged() {
+        void onVerticalPoseChanged(boolean moving) {
+            followingVerticalPose = moving;
             if (indicatorAlpha > 0) invalidate();
         }
 
@@ -4058,6 +4127,7 @@ final class TileGrid extends ViewGroup {
             float width = Math.min(unit, getWidth()) * compactWeight;
             float height = Math.min(unit, getHeight()) * compactWeight;
             float centerX = width / 2, centerY = height / 2;
+            float iconX = centerX, iconY = centerY;
             View glyph = rendererContent[0];
             float glyphSize = glyph == null ? 0 : glyph.getWidth() * compactWeight
                     * appearance.iconPercent() / 100f;
@@ -4082,8 +4152,18 @@ final class TileGrid extends ViewGroup {
                 width += diameter * weight;
                 height += diameter * weight;
                 View targetGlyph = rendererContent[slot];
-                glyphSize += weight * (targetGlyph != null && targetGlyph.getWidth() > 0
-                        ? targetGlyph.getWidth() : diameter * .54f);
+                boolean hasGlyph = targetGlyph != null && targetGlyph.getWidth() > 0;
+                glyphSize += weight * (hasGlyph ? targetGlyph.getWidth() : diameter * .54f);
+                if (supportsWhiteWideLayout() && hasGlyph) {
+                    targetGlyph.getDrawingRect(badgeBounds);
+                    material.offsetDescendantRectToMyCoords(targetGlyph, badgeBounds);
+                    iconX += badgeBounds.exactCenterX() * weight;
+                    float glyphY = badgeBounds.exactCenterY() - (span.rows() == 1 ? (getHeight() - unit) / 2f : 0);
+                    iconY += glyphY * weight;
+                } else {
+                    iconX += x * weight;
+                    iconY += y * weight;
+                }
             }
             View compact = renderers[0];
             float xScale = width / unit, yScale = height / unit;
@@ -4091,8 +4171,8 @@ final class TileGrid extends ViewGroup {
             compact.setScaleY(yScale);
             compact.setTranslationX(centerX - width / 2);
             compact.setTranslationY(centerY - height / 2);
-            morphGlyphX = centerX;
-            morphGlyphY = centerY;
+            morphGlyphX = iconX;
+            morphGlyphY = iconY;
             morphGlyphSize = glyphSize;
             caption.invalidate();
         }
@@ -4332,11 +4412,11 @@ final class TileGrid extends ViewGroup {
             if (editing) {
                 if (source.resizeSizes().size() > 1) {
                     info.addAction(new AccessibilityNodeInfo.AccessibilityAction(RESIZE_ACTION,
-                            localized("Change size", "Изменить размер")));
+                            localized("Change size", "Изменить размер", "调整大小", "크기 조절")));
                 }
                 if (source.removable()) {
                     info.addAction(new AccessibilityNodeInfo.AccessibilityAction(REMOVE_ACTION,
-                            localized("Remove", "Удалить")));
+                            localized("Remove", "Удалить", "移除", "제거")));
                 }
             }
         }
@@ -4400,10 +4480,18 @@ final class TileGrid extends ViewGroup {
                 }
                 drawCaptions(canvas, w, h, captionAlpha);
                 float white = whiteWideAmount();
-                if (activeMorph && white < 1) drawMorphGlyph(canvas, 1 - white);
-                float iconAlpha = wideBadgeHidden && wideBadgeBackground == rendererBadges[WIDE_RENDERER]
-                        ? 1f : white;
-                if (iconAlpha > 0) drawWhiteWideIcon(canvas, w, h, iconAlpha);
+                if (activeMorph) {
+                    // A single icon follows the interpolated badge during resize.
+                    if (supportsWhiteWideLayout() && state.icon() != null && morphGlyphSize > 0f) {
+                        drawWhiteIcon(canvas, morphGlyphX, morphGlyphY, morphGlyphSize, 1f);
+                    } else {
+                        drawMorphGlyph(canvas, 1f);
+                    }
+                } else {
+                    float iconAlpha = wideBadgeHidden && wideBadgeBackground == rendererBadges[WIDE_RENDERER]
+                            ? 1f : white;
+                    if (iconAlpha > 0) drawWhiteWideIcon(canvas, w, h, iconAlpha);
+                }
             } else if (!source.reuseViewOnResize()) {
                 float customAlpha = blending ? 1 - renderWeight(TileLayout.Span.LARGE)
                         - renderWeight(TileLayout.Span.FULL_WIDE) - renderWeight(TileLayout.Span.FULL_LARGE)
@@ -4419,20 +4507,24 @@ final class TileGrid extends ViewGroup {
             }
         }
 
-        private boolean usesWhiteWideLayout() {
-            return whiteWideTiles && nativeView != null && source instanceof NativeTile tile
-                    && !tile.isThreeStageRinger() && TileLayout.Span.WIDE.equals(renderedSpan);
+        private boolean supportsWhiteWideLayout() {
+            return whiteWideTiles && nativeView != null && source instanceof NativeTile tile && !tile.isThreeStageRinger();
+        }
+
+        private float whiteWideLayoutWeight() {
+            if (!supportsWhiteWideLayout()) return 0f;
+            if (blending) return renderWeight(TileLayout.Span.WIDE);
+            return TileLayout.Span.WIDE.equals(renderedSpan) ? 1f : 0f;
         }
 
         private boolean wantsWhiteMaterial() {
-            if (!whiteWideTiles || nativeView == null || !(source instanceof NativeTile tile)
-                    || tile.isThreeStageRinger() || state == null || state.state() != 2) return false;
-            return TileLayout.Span.WIDE.equals(renderedSpan) || blending && widthBlend > 0 && heightBlend < 1;
+            return supportsWhiteWideLayout() && state != null && state.state() == 2
+                    && (blending || TileLayout.Span.WIDE.equals(renderedSpan));
         }
 
         private CharSequence captionStatus() {
             CharSequence status = state.status();
-            return usesWhiteWideLayout() && state.state() == 2 && TextUtils.isEmpty(status)
+            return whiteWideLayoutWeight() > 0f && state.state() == 2 && TextUtils.isEmpty(status)
                     ? NativeTile.onText(getContext()) : status;
         }
 
@@ -4507,7 +4599,7 @@ final class TileGrid extends ViewGroup {
             if (compactSurface == null || compactSurface.getWidth() == 0) return 0;
             float white = whiteStateAmount * whiteDetailFade;
             if (inFolderPanel) return folderWideProgress * white;
-            if (blending) return clampedProgress(widthBlend * 12) * (1 - heightBlend) * white;
+            if (blending) return renderWeight(TileLayout.Span.WIDE) * white;
             return TileLayout.Span.WIDE.equals(renderedSpan) ? white : 0;
         }
 
@@ -4531,8 +4623,7 @@ final class TileGrid extends ViewGroup {
         }
 
         private void drawWhiteWideIcon(Canvas canvas, float w, float h, float alpha) {
-            var icon = state.icon();
-            if (icon == null) return;
+            if (state.icon() == null) return;
             float fraction = blending ? widthBlend : 1;
             float compactSize = Math.min(unit * .37f, dp(36));
             float size = (compactSize + (Math.min(unit * .36f, dp(33)) - compactSize) * fraction)
@@ -4546,7 +4637,13 @@ final class TileGrid extends ViewGroup {
                 material.offsetDescendantRectToMyCoords(glyph, badgeBounds);
                 x = badgeBounds.exactCenterX();
                 y = badgeBounds.exactCenterY();
+                size = glyph.getWidth();
             }
+            drawWhiteIcon(canvas, x, y, size, alpha);
+        }
+
+        private void drawWhiteIcon(Canvas canvas, float x, float y, float size, float alpha) {
+            var icon = state.icon();
             int previousAlpha = icon.getAlpha();
             icon.setAlpha(Math.round(255 * alpha));
             icon.setTint(state.tint());
@@ -4580,15 +4677,19 @@ final class TileGrid extends ViewGroup {
             if (visible < .005f) return;
             float white = inFolderPanel && compactSurface != null && compactSurface.getWidth() > 0
                     ? whiteStateAmount * whiteDetailFade : whiteWideAmount();
-            boolean whiteLayout = usesWhiteWideLayout();
-            float start = whiteLayout ? Math.min(dp(58), w * .43f) : Math.min(dp(65), w * .46f);
+            float whiteLayout = whiteWideLayoutWeight();
+            float normalStart = Math.min(dp(65), w * .46f);
+            float compactStart = Math.min(dp(58), w * .43f);
+            float start = normalStart + (compactStart - normalStart) * whiteLayout;
             float left = start + (dp(14) - start) * tall;
             CharSequence status = captionStatus();
             float middle = h / 2 - dp(3);
-            if (whiteLayout && TextUtils.isEmpty(status)) {
+            if (whiteLayout > 0 && TextUtils.isEmpty(state.status())) {
                 text.setTextSize(sp(14));
                 text.setTypeface(LABEL_FONT);
-                middle = h / 2 - (text.ascent() + text.descent()) / 2;
+                float singleLine = h / 2 - (text.ascent() + text.descent()) / 2;
+                float statusWeight = TextUtils.isEmpty(status) ? 0f : whiteLayout;
+                middle += (singleLine - middle) * whiteLayout * (1f - statusWeight);
             }
             float baseline = middle + (h - dp(34) - middle) * tall;
             float maxWidth = w - left - dp(12);
@@ -4601,8 +4702,9 @@ final class TileGrid extends ViewGroup {
             }
             drawText(canvas, state.label(), left, baseline, maxWidth, sp(14),
                     alpha | labelColor, LABEL_FONT);
+            float statusVisibility = TextUtils.isEmpty(state.status()) ? whiteLayout : 1f;
             drawText(canvas, status, left, baseline + dp(17), maxWidth, sp(12),
-                    (Math.round(255 * visible * .8f) << 24) | statusColor,
+                    (Math.round(255 * visible * statusVisibility * .8f) << 24) | statusColor,
                     Typeface.DEFAULT);
         }
 
@@ -4681,7 +4783,7 @@ final class TileGrid extends ViewGroup {
             text.setTextSize(size);
             text.setTypeface(font);
             text.setTextAlign(Paint.Align.LEFT);
-            if (usesWhiteWideLayout()) {
+            if (whiteWideLayoutWeight() > 0f) {
                 if (text.measureText(content, 0, content.length()) > maxWidth) {
                     float right = left + maxWidth;
                     float fadeStart = right - Math.min(dp(14), maxWidth / 2f);
