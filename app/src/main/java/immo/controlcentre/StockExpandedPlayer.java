@@ -213,6 +213,34 @@ final class StockExpandedPlayer extends FrameLayout {
 
     int preferredHeight(int width) { return Math.round(width * ASPECT); }
 
+    private boolean photoBlurHidden;
+    private int photoBlurVisibility = VISIBLE;
+
+    /**
+     * The stock card's blur band under the artwork (behind the title and artist) exists only for tracks with
+     * artwork, and while the pager shrinks and swaps panels it came out as an opaque dark strip. The pager hides
+     * it for that time and shows it again at rest.
+     */
+    void setPhotoBlurShown(boolean shown) {
+        if (shown != photoBlurHidden) return;
+        if (holder == null || api.blurOverlay == null) return;
+        try {
+            Object overlay = api.blurOverlay.invoke(holder);
+            if (!(overlay instanceof View view)) return;
+            if (!shown) {
+                photoBlurVisibility = view.getVisibility();
+                if (photoBlurVisibility != VISIBLE) return;
+                view.setVisibility(INVISIBLE);
+                photoBlurHidden = true;
+            } else {
+                photoBlurHidden = false;
+                if (view.getVisibility() == INVISIBLE) view.setVisibility(photoBlurVisibility);
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            ControlCentreModule.moduleLog(Log.WARN, ControlCentreModule.TAG, "Rail media: unable to toggle the artwork blur band", error);
+        }
+    }
+
     void setSelectedPanel(boolean selected) {
         if (this.selected == selected) return;
         this.selected = selected;
