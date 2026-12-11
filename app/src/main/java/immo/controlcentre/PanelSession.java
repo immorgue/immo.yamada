@@ -1201,8 +1201,19 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             trailing.addAll(targets.trailing());
         }
         all.add(rail);
+        boolean panelShown = scroll.showsPanelView();
+        // Boolean.equals: comparing the Boolean field with != unboxed it while still null and threw in the stock
+        // swipe hook, so the tiles never followed the slide (ONextBox PR 87).
+        if (!Boolean.valueOf(panelShown).equals(swipeLoggedPanel)) {
+            swipeLoggedPanel = panelShown;
+            ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                    "Rail swipe: native horizontal swipe moves " + (panelShown ? "the shown rail panel" : "the main grid tiles")
+                    + " with the rail (" + all.size() + " targets)", null);
+        }
         return new PanelAnimation.SwipeTargets(all, trailing);
     }
+
+    private Boolean swipeLoggedPanel;
 
     boolean isStockTile(View view) {
         if (view == personal || view == other || view == landscapeOther) return true;

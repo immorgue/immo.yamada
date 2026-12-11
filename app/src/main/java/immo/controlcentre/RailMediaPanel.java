@@ -53,6 +53,11 @@ final class RailMediaPanel extends FrameLayout {
 
     View player() { return player; }
 
+    /** Shows or hides the stock card's artwork blur band (hidden while the panels shrink and swap; ONextBox). */
+    void setPhotoBlurShown(boolean shown) {
+        if (player instanceof StockExpandedPlayer stock) stock.setPhotoBlurShown(shown);
+    }
+
     boolean usesStockCard() { return player instanceof StockExpandedPlayer; }
 
     private boolean layered;
@@ -65,6 +70,7 @@ final class RailMediaPanel extends FrameLayout {
     void setLayered(boolean layered) {
         if (this.layered == layered || !usesStockCard()) return;
         this.layered = layered;
+        setPhotoBlurShown(!layered);
         int found = toggleBlurOverlays(player, layered ? 0f : 1f);
         ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG, "Rail media: "
                 + (layered ? "hid " : "restored ") + found + " stock title blur overlay(s) for the panel switch", null);
