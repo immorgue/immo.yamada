@@ -238,21 +238,18 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
 
     @Override public boolean onPreDraw() {
         if (closed) return true;
-        // called every frame, nothing to do while the grid is off
-        if (!enabled) {
-            reportGridStatus("disabled in remote preferences");
-            if (active) deactivate();
-            return true;
-        }
-        lockedThisFrame = isLockScreenShowingCached();
         try {
+            if (!enabled) {
+                reportGridStatus("disabled in remote preferences");
+                deactivate();
+                return true;
+            }
             // Back gesture or swipe-up: close an expanded folder together with the panel.
             if (api.closing.getBoolean(controller)) {
                 grid.collapseFolderForPanelClose(!api.editing.getBoolean(controller));
             }
             String blocked = null;
-            if (!enabled) blocked = "disabled in remote preferences";
-            else if (lockedThisFrame && api.unlockFromQuickSettings == null) {
+            if (isLockScreenShowing() && api.unlockFromQuickSettings == null) {
                 blocked = "stock panel on secure lock screen";
             }
             else if (api.disabled.getBoolean(controller)) blocked = "quick settings disabled by SystemUI";
@@ -323,7 +320,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
                 mountParams.width = width;
                 if (active) scroll.setLayoutParams(mountParams);
             }
-            boolean locked = lockedThisFrame;
+            boolean locked = isLockScreenShowing();
             scroll.setCatalogOpen(adding);
             grid.setLocked(locked);
             grid.setTileNames(stockTileNamesEnabled());
@@ -357,21 +354,6 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
 
     private boolean isLockScreenShowing() {
         return keyguard.isKeyguardLocked() || keyguard.isDeviceLocked();
-    }
-
-    // keyguard state is a binder call, don't ask on every frame
-    private boolean lockedThisFrame;
-    private boolean lockedCache;
-    private long lockedCheckedAt = Long.MIN_VALUE;
-    private static final long LOCK_STATE_TTL_MS = 100;
-
-    private boolean isLockScreenShowingCached() {
-        long now = android.os.SystemClock.uptimeMillis();
-        if (now - lockedCheckedAt >= LOCK_STATE_TTL_MS) {
-            lockedCache = isLockScreenShowing();
-            lockedCheckedAt = now;
-        }
-        return lockedCache;
     }
 
     private void requestUnlock() {

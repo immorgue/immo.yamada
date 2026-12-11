@@ -17,22 +17,6 @@ internal data class LaunchableApp(val packageName: String, val label: String)
 
 internal object WidgetLaunch {
     private const val LOCKERY = "immo.yamada"
-    private val PACKAGE_NAME = Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")
-    private val NO_FLUX = Any()
-    // decoded theme icons, so rebinding doesn't decode the png again
-    private val fluxCache = android.util.LruCache<String, Any>(32)
-
-    private fun fluxIcon(target: String): Bitmap? {
-        fluxCache.get(target)?.let { return it as? Bitmap }
-        val decoded = runCatching {
-            sequenceOf("/my_product", "/my_stock", "/my_region", "/my_carrier", "/product", "/system_ext")
-                .map { File("$it/media/theme/uxicons/hdpi/$target/monochrome.png") }
-                .firstOrNull { it.canRead() }
-                ?.let { BitmapFactory.decodeFile(it.path) }
-        }.getOrNull()
-        fluxCache.put(target, decoded ?: NO_FLUX)
-        return decoded
-    }
 
     fun apps(context: Context): List<LaunchableApp> {
         val manager = context.packageManager
@@ -58,7 +42,14 @@ internal object WidgetLaunch {
 
     fun shortcutLogo(context: Context, packageName: String, icon: Drawable?, tinted: Boolean): Drawable? {
         val target = packageName.ifEmpty { LOCKERY }
-        val flux = if (tinted && target.matches(PACKAGE_NAME)) fluxIcon(target) else null
+        val flux = if (tinted && target.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) {
+            runCatching {
+                sequenceOf("/my_product", "/my_stock", "/my_region", "/my_carrier", "/product", "/system_ext")
+                    .map { File("$it/media/theme/uxicons/hdpi/$target/monochrome.png") }
+                    .firstOrNull { it.canRead() }
+                    ?.let { BitmapFactory.decodeFile(it.path) }
+            }.getOrNull()
+        } else null
         val bitmap = flux ?: (icon as? AdaptiveIconDrawable)?.let { adaptive ->
             val logo = (if (tinted) adaptive.monochrome ?: adaptive.foreground else adaptive.foreground)
                 ?.mutate() ?: return@let null
