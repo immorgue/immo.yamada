@@ -2,6 +2,7 @@ package immo.controlcentre;
 
 import android.content.Context;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -44,6 +45,10 @@ final class RailMediaPanel extends FrameLayout {
     }
 
     private boolean touchable;
+    private long sliderDownTime = -1;
+    private final int[] hitLocation = new int[2];
+    private final android.graphics.Rect sliderBounds = new android.graphics.Rect();
+    private View progressSlider, volumeSlider;
     private boolean transitionLayer;
     private final Map<View, Float> overlayAlphas = new IdentityHashMap<>();
 
@@ -53,12 +58,54 @@ final class RailMediaPanel extends FrameLayout {
      */
     void setTouchable(boolean touchable) {
         this.touchable = touchable;
+        if (!touchable) sliderDownTime = -1;
         if (player instanceof StockExpandedPlayer stock) stock.setSelectedPanel(touchable);
     }
 
-    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+    void setShadeTheme(PanelSettings.ShadeTheme theme) {
+        if (player instanceof StockExpandedPlayer stock) stock.setLegacyShadeTheme(theme);
+    }
+
+    boolean ownsSliderGesture(MotionEvent event) {
+        if (!touchable || outputShowing()) return false;
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            sliderDownTime = hitsSlider(event.getRawX(), event.getRawY()) ? event.getDownTime() : -1;
+        }
+        // Both the shade and its pager may ask about the same UP or CANCEL.
+        return sliderDownTime >= 0 && sliderDownTime == event.getDownTime();
+    }
+
+    private boolean hitsSlider(float x, float y) {
+        if (player instanceof RailExpandedPlayer drawn) {
+            player.getLocationOnScreen(hitLocation);
+            return drawn.isSliderHit(x - hitLocation[0], y - hitLocation[1]);
+        }
+        if (progressSlider == null || !progressSlider.isAttachedToWindow()) {
+            progressSlider = findSlider("oplus_media_panel_container_progress", "oplus_media_panel_container_seekbar_parent");
+        }
+        if (volumeSlider == null || !volumeSlider.isAttachedToWindow()) {
+            volumeSlider = findSlider("oplus_media_panel_volume_container_progress", "oplus_media_panel_volume_seekbar_parent");
+        }
+        return hitsSlider(progressSlider, x, y) || hitsSlider(volumeSlider, x, y);
+    }
+
+    private View findSlider(String progress, String container) {
+        View view = MediaSeekbarAppearance.find(player, progress);
+        return view != null ? view : MediaSeekbarAppearance.find(player, container);
+    }
+
+    private boolean hitsSlider(View slider, float x, float y) {
+        if (slider == null || !slider.isEnabled() || !slider.getGlobalVisibleRect(sliderBounds)) return false;
+        getRootView().getLocationOnScreen(hitLocation);
+        sliderBounds.offset(hitLocation[0], hitLocation[1]);
+        return sliderBounds.contains((int) x, (int) y);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
         if (!touchable) return false;
-        if (outputShowing() && getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        if ((outputShowing() || ownsSliderGesture(event)) && getParent() != null) {
+            getParent().requestDisallowInterceptTouchEvent(true);
+        }
         return super.dispatchTouchEvent(event);
     }
 
@@ -117,6 +164,15 @@ final class RailMediaPanel extends FrameLayout {
         LayoutParams params = (LayoutParams) player.getLayoutParams();
         if (height > 0 && params.height != height) params.height = height;
         super.onMeasure(widthSpec, heightSpec);
+    }
+
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (player instanceof StockExpandedPlayer stock && stock.usesLegacyCard()) {
+            float density = getResources().getDisplayMetrics().density;
+            int lift = Math.min(Math.round(52 * density), Math.max(0, player.getTop() - Math.round(8 * density)));
+            player.offsetTopAndBottom(-lift);
+        }
     }
 
     void release() {

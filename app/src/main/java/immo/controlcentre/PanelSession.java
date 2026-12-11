@@ -263,6 +263,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             lockScreenActions = settings.getBoolean(PanelSettings.LOCK_SCREEN_ACTIONS, PanelSettings.DEFAULT_LOCK_SCREEN_ACTIONS);
             shadeThemeRetries = 0;
             refreshShadeTheme();
+            if (railMedia != null) railMedia.setShadeTheme(PanelSettings.ShadeTheme.read(settings));
             grid.setAppearance(appearance);
             grid.setWideFolders(wideFolders);
             grid.setWhiteWideTiles(whiteWideTiles);
@@ -288,15 +289,19 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
     @Override public boolean onPreDraw() {
         if (closed) return true;
         try {
+            if (!enabled) {
+                reportGridStatus("disabled in remote preferences");
+                deactivate();
+                return true;
+            }
             // Back gesture or swipe-up: close an expanded folder together with the panel.
             boolean closingNow = api.closing.getBoolean(controller);
             if (closingNow) {
                 grid.collapseFolderForPanelClose(!api.editing.getBoolean(controller));
             }
-            boolean locked = enabled && isLockScreenShowing();
+            boolean locked = isLockScreenShowing();
             String blocked = null;
-            if (!enabled) blocked = "disabled in remote preferences";
-            else if (locked && api.unlockFromQuickSettings == null) {
+            if (locked && api.unlockFromQuickSettings == null) {
                 blocked = "stock panel on secure lock screen";
             }
             else if (api.disabled.getBoolean(controller)) blocked = "quick settings disabled by SystemUI";
@@ -1151,6 +1156,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
 
     boolean wantsGridSwipe(MotionEvent event) {
         return active && (railMounted && (railOutputHidden ? railMedia != null && railMedia.outputShowing() : rail.ownsGesture(event))
+                || railMounted && railMedia != null && railMedia.ownsSliderGesture(event)
                 || grid.hasFolderTouch(event) || scroll.wantsPageSwipe(event) || railPanelWantsSwipe(event));
     }
 
@@ -1747,6 +1753,7 @@ final class PanelSession implements ViewTreeObserver.OnPreDrawListener {
             }
             railMedia = new RailMediaPanel(root.getContext(), player, () -> scroll.rowsHeight(player.rows));
         }
+        railMedia.setShadeTheme(PanelSettings.ShadeTheme.read(settings));
         scroll.setMediaPage(railMedia);
         Log.i(ControlCentreModule.TAG, "Page rail media panel created");
     }

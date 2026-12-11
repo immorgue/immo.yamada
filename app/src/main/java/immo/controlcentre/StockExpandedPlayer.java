@@ -224,7 +224,18 @@ final class StockExpandedPlayer extends FrameLayout {
         if (item.getParent() != null) throw new IllegalStateException("Media card already has a parent");
         if (item.findViewById(getResources().getIdentifier("oplus_media_panel_container_photo", "id", "com.android.systemui")) instanceof ImageView cover) artwork = cover;
         bindMedia();
-        if (api.blurProgress == null && item.getBackground() == null) {
+        if (usesLegacyCard()) {
+            legacySurface = new GradientDrawable();
+            float density = getResources().getDisplayMetrics().density;
+            legacySurface.setCornerRadius(26 * density);
+            if (item.getBackground() instanceof GradientDrawable
+                    || item.getBackground() instanceof android.graphics.drawable.ColorDrawable) {
+                item.setBackground(null);
+            }
+            setBackground(legacySurface);
+            setClipToOutline(true);
+            setLegacyShadeTheme(PanelSettings.ShadeTheme.SYSTEM);
+        } else if (api.blurProgress == null && item.getBackground() == null) {
             GradientDrawable surface = new GradientDrawable();
             surface.setColor(0xa41f2024);
             surface.setCornerRadius(36 * getResources().getDisplayMetrics().density);
@@ -234,7 +245,22 @@ final class StockExpandedPlayer extends FrameLayout {
         addView(item, new LayoutParams(-1, -1));
     }
 
-    int preferredHeight(int width) { return Math.round(width * ASPECT); }
+    private GradientDrawable legacySurface;
+
+    boolean usesLegacyCard() {
+        return android.os.Build.VERSION.SDK_INT == android.os.Build.VERSION_CODES.BAKLAVA
+                && api.blurProgress == null;
+    }
+
+    void setLegacyShadeTheme(PanelSettings.ShadeTheme theme) {
+        if (legacySurface == null) return;
+        boolean dark = theme == PanelSettings.ShadeTheme.DARK;
+        legacySurface.setColor(dark ? 0x660d0e10 : 0x34ffffff);
+        legacySurface.setStroke(Math.max(1, Math.round(getResources().getDisplayMetrics().density * .6f)),
+                dark ? 0x28ffffff : 0x3cffffff);
+    }
+
+    int preferredHeight(int width) { return Math.round(width * (usesLegacyCard() ? 1.68f : ASPECT)); }
 
     void setSelectedPanel(boolean selected) {
         if (this.selected == selected) return;

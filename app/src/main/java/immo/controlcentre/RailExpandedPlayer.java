@@ -758,6 +758,11 @@ final class RailExpandedPlayer extends View {
         invalidate();
     }
 
+    boolean isSliderHit(float x, float y) {
+        int hit = target(x, y);
+        return hit == TARGET_PROGRESS || hit == TARGET_VOLUME;
+    }
+
     private int target(float x, float y) {
         float slop = 22 * dp;
         if (art.contains(x, y) && y < art.bottom - 40 * dp) return TARGET_ART;
