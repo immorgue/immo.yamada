@@ -28,8 +28,8 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.CompletableDeferred
@@ -78,11 +78,10 @@ internal class ModuleCardAnchor(private val image: GraphicsLayer) {
     fun frameIn(host: LayoutCoordinates?): ModuleCardFrame? {
         val card = coordinates ?: return null
         if (host?.isAttached != true || !card.isAttached) return null
-        val hostBounds = host.boundsInWindow()
-        val visible = card.boundsInWindow().intersect(hostBounds)
-        if (visible.width <= 0f || visible.height <= 0f) return null
-        val bounds = visible.translate(-hostBounds.left, -hostBounds.top)
-        val fullCard = visible.width >= card.size.width - 1f && visible.height >= card.size.height - 1f
+        val viewport = Rect(0f, 0f, host.size.width.toFloat(), host.size.height.toFloat())
+        val bounds = host.localBoundingBoxOf(card, clipBounds = false).intersect(viewport)
+        if (bounds.width <= 0f || bounds.height <= 0f) return null
+        val fullCard = bounds.width >= card.size.width - 1f && bounds.height >= card.size.height - 1f
         return ModuleCardFrame(bounds, image.takeIf { fullCard })
     }
 }
@@ -98,7 +97,8 @@ internal fun <Key> rememberModuleCardAnchor(
         anchors[key] = anchor
         onDispose { if (anchors[key] === anchor) anchors.remove(key) }
     }
-    return Modifier.onGloballyPositioned { anchor.coordinates = it }.drawWithContent {
+    return Modifier.onPlaced { anchor.coordinates = it }
+        .onGloballyPositioned { anchor.coordinates = it }.drawWithContent {
         image.record {
             this@drawWithContent.drawContent()
         }
@@ -126,7 +126,8 @@ internal fun Modifier.modulePageMotion(
         }
         val frame = motion.anchor
         if (frame == null) {
-            translate(left = 24.dp.toPx() * (1f - t)) {
+            val scale = lerp(.96f, 1f, t)
+            scale(scale, scale) {
                 drawIntoCanvas { canvas ->
                     opacity.alpha = t
                     canvas.saveLayer(Rect(0f, 0f, size.width, size.height), opacity)

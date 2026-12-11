@@ -474,6 +474,10 @@ open class CustomizerActivity : WidgetActivity() {
                     var cascade by rememberSaveable { mutableIntStateOf(PanelSettings.configuredCascade(this@CustomizerActivity)) }
                     var wideFolders by rememberSaveable { mutableStateOf(PanelSettings.configuredWideFolders(this@CustomizerActivity)) }
                     var whiteWideTiles by rememberSaveable { mutableStateOf(PanelSettings.configuredWhiteWideTiles(this@CustomizerActivity)) }
+                    var lockScreenActions by rememberSaveable { mutableStateOf(PanelSettings.configuredLockScreenActions(this@CustomizerActivity)) }
+                    var pageRail by rememberSaveable { mutableStateOf(PanelSettings.configuredPageRail(this@CustomizerActivity)) }
+                    var railIcons by remember { mutableStateOf(PanelSettings.configuredRailIcons(this@CustomizerActivity)) }
+                    var stockPageDots by rememberSaveable { mutableStateOf(PanelSettings.configuredStockPageDots(this@CustomizerActivity)) }
                     SettingsGroup(colors) {
                         SettingsToggle(
                             stringResource(R.string.enable_grid), stringResource(R.string.enable_grid_help), gridEnabled,
@@ -497,6 +501,54 @@ open class CustomizerActivity : WidgetActivity() {
                             whiteWideTiles = checked
                             saveSetting({ PanelSettings.setWhiteWideTiles(applicationContext, checked) }) {
                                 if (whiteWideTiles == checked) whiteWideTiles = PanelSettings.configuredWhiteWideTiles(applicationContext)
+                            }
+                        }
+                        SettingsDivider(colors)
+                        SettingsToggle(stringResource(R.string.grid_lock_screen_actions),
+                            stringResource(R.string.grid_lock_screen_actions_help), lockScreenActions) { checked ->
+                            lockScreenActions = checked
+                            saveSetting({ PanelSettings.setLockScreenActions(applicationContext, checked) }) {
+                                if (lockScreenActions == checked) {
+                                    lockScreenActions = PanelSettings.configuredLockScreenActions(applicationContext)
+                                }
+                            }
+                        }
+                    }
+                    SettingsGroup(colors) {
+                        SettingsToggle(stringResource(R.string.grid_page_rail),
+                            stringResource(R.string.grid_page_rail_help), pageRail) { checked ->
+                            pageRail = checked
+                            saveSetting({ PanelSettings.setPageRail(applicationContext, checked) }) {
+                                if (pageRail == checked) pageRail = PanelSettings.configuredPageRail(applicationContext)
+                            }
+                        }
+                        SettingsDivider(colors)
+                        SettingsToggle(stringResource(R.string.grid_stock_page_dots),
+                            stringResource(R.string.grid_stock_page_dots_help), stockPageDots) { checked ->
+                            stockPageDots = checked
+                            saveSetting({ PanelSettings.setStockPageDots(applicationContext, checked) }) {
+                                if (stockPageDots == checked) stockPageDots = PanelSettings.configuredStockPageDots(applicationContext)
+                            }
+                        }
+                        if (pageRail) {
+                            railIcons.forEachIndexed { page, icon ->
+                                SettingsDivider(colors)
+                                SettingsRow(
+                                    colors,
+                                    if (page == 0) stringResource(R.string.grid_page_rail_icon_main)
+                                    else stringResource(R.string.grid_page_rail_icon_panel, page),
+                                    value = stringResource(railIconLabel(icon)),
+                                    onClick = {
+                                        // Tapping cycles through the marks, like a compact picker.
+                                        val next = PanelSettings.RAIL_ICONS[
+                                            (PanelSettings.RAIL_ICONS.indexOf(icon) + 1) % PanelSettings.RAIL_ICONS.size]
+                                        val updated = railIcons.toMutableList().also { it[page] = next }
+                                        railIcons = updated
+                                        saveSetting({ PanelSettings.setRailIcons(applicationContext, updated) }) {
+                                            railIcons = PanelSettings.configuredRailIcons(applicationContext)
+                                        }
+                                    },
+                                )
                             }
                         }
                     }
@@ -833,3 +885,12 @@ open class CustomizerActivity : WidgetActivity() {
 }
 
 class CustomizerDetailActivity : CustomizerActivity()
+
+private fun railIconLabel(icon: String): Int = when (icon) {
+    "heart" -> R.string.grid_page_rail_icon_heart
+    "music" -> R.string.grid_page_rail_icon_music
+    "signal" -> R.string.grid_page_rail_icon_signal
+    "star" -> R.string.grid_page_rail_icon_star
+    "home" -> R.string.grid_page_rail_icon_home
+    else -> R.string.grid_page_rail_icon_dot
+}

@@ -2,6 +2,8 @@ package immo.controlcentre;
 
 import android.content.Context;
 import android.database.ContentObserver;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -66,6 +68,8 @@ final class TileGrid extends ViewGroup {
     private final BooleanSupplier isDeviceLocked;
     private final Runnable requestUnlock;
     private boolean locked;
+    /** Option: tiles act on the lock screen without asking to unlock first. */
+    private boolean lockScreenActions;
     private final ResizeSpring.Api springApi;
     private final NativeReflow reflow;
     private final Object itemAnimator;
@@ -88,6 +92,7 @@ final class TileGrid extends ViewGroup {
     private final RectF dragStart = new RectF();
     private final Map<TileLayout.Span, List<TileLayout.Cell>> resizeChoices = new LinkedHashMap<>();
     private boolean editing;
+    private final java.util.Set<String> gripCornerLogged = new java.util.HashSet<>();
     private boolean listening;
     private boolean animateLayout;
     private int unit;
@@ -132,6 +137,63 @@ final class TileGrid extends ViewGroup {
     private float folderHoverProgress;
     private final FrameLayout folderHost;
     private final FolderSpring.Api folderSpring;
+    private final ClassLoader stockClasses;
+    private android.graphics.drawable.Drawable removeIcon;
+    private boolean removeIconTried;
+    private int removeIconSize;
+
+    /** SystemUI's editor remove badge (DeformationFrameLayout's remove_icon_view image), or null. */
+    private android.graphics.drawable.Drawable stockRemoveIcon() {
+        if (removeIconTried) return removeIcon;
+        removeIconTried = true;
+        int id = stockResource("oplus_ic_qs_customizer_remove", "drawable");
+        try {
+            removeIcon = id == 0 ? null : getResources().getDrawable(id, getContext().getTheme());
+        } catch (RuntimeException unavailable) {
+            removeIcon = null;
+        }
+        removeIconSize = stockDimension("qs_edit_tile_add_remove_icon_size", 20);
+        moduleLog(android.util.Log.INFO, removeIcon == null
+                ? "Edit remove badge: stock drawable missing, drawing our own"
+                : "Edit remove badge: stock oplus_ic_qs_customizer_remove, " + removeIconSize + " px");
+        return removeIcon;
+    }
+
+    /** The stock editor's PressAnim values: pressed 920/1000, lifted 1100/1000. */
+    private static final float DRAG_PRESS_SCALE = .92f, DRAG_LIFT_SCALE = 1.1f;
+    private static final android.view.animation.PathInterpolator PRESS_CURVE =
+            new android.view.animation.PathInterpolator(.4f, 0f, .2f, 1f);
+    private java.lang.reflect.Constructor<?> stockPressType;
+    private boolean stockPressTried;
+
+    private static void moduleLog(int priority, String message) {
+        ControlCentreModule.moduleLog(priority, ControlCentreModule.TAG, message, null);
+    }
+
+    private static void moduleLog(int priority, String message, Throwable error) {
+        ControlCentreModule.moduleLog(priority, ControlCentreModule.TAG, message, error);
+    }
+
+    /** A new stock QsTilePressFeedback (a View.OnTouchListener) scaling {@code target}, or null. */
+    private View.OnTouchListener stockPress(View target) {
+        if (!stockPressTried) {
+            stockPressTried = true;
+            try {
+                stockPressType = stockClasses.loadClass("com.oplus.systemui.qs.base.tile.PressFeedbackHelper$QsTilePressFeedback")
+                        .getConstructor(View.class);
+                moduleLog(android.util.Log.INFO, "Tile press: using SystemUI PressFeedbackHelper.QsTilePressFeedback");
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                moduleLog(android.util.Log.WARN, "Tile press: stock feedback unavailable, using 0.92 scale", unavailable);
+            }
+        }
+        if (stockPressType == null) return null;
+        try {
+            return (View.OnTouchListener) stockPressType.newInstance(target);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failed) {
+            moduleLog(android.util.Log.WARN, "Tile press: unable to make the stock feedback", failed);
+            return null;
+        }
+    }
     private FolderPanel openFolder;
     private boolean wideFolders;
     private boolean whiteWideTiles;
@@ -166,7 +228,7 @@ final class TileGrid extends ViewGroup {
         if (whiteWideTiles == enabled) return;
         whiteWideTiles = enabled;
         for (TileView view : tiles.values()) {
-            view.syncWhiteMaterial();
+            view.syncWhiteMaterial(true);
             view.material.invalidate();
             view.caption.invalidate();
         }
@@ -192,6 +254,7 @@ final class TileGrid extends ViewGroup {
         this.preferences = preferences;
         this.folderHost = folderHost;
         folderSpring = FolderSpring.Api.resolve(stockLoader);
+        stockClasses = stockLoader;
         folders = preferences.folders();
         this.remove = remove;
         this.isDeviceLocked = isDeviceLocked;
@@ -223,7 +286,9 @@ final class TileGrid extends ViewGroup {
     }
 
     void submit(List<TileSource> sources) {
-        closeFolder(false);
+        // A tile removed from an open folder comes back as a new stock list: keep the card open when every
+        // member it still shows is unchanged, as the stock editor does.
+        if (openFolder == null || !openFolder.survives(sources)) closeFolder(false);
         submitGrid(sources);
     }
 
@@ -323,7 +388,8 @@ final class TileGrid extends ViewGroup {
             TileView view = views.get(i);
             sizes.add(savedSize(view.source));
             positions.add(preferences.position(view.source.id()));
-            if (view.source instanceof NativeWidgets.Media || view.source instanceof NativeWidgets.Slider) {
+            if (view.source instanceof NativeWidgets.Media || view.source instanceof NativeWidgets.Slider
+                    || view.source instanceof NativeWidgets.SliderCard) {
                 controls.add(i);
             }
         }
@@ -385,16 +451,44 @@ final class TileGrid extends ViewGroup {
         if (this.locked == locked) return;
         this.locked = locked;
         cancelPendingInputEvents();
-        if (locked) {
+        if (locked && !lockScreenActions) {
             closeFolder();
             cancelGesture();
         }
         for (TileView view : views) view.updateAccessibility();
     }
 
+    void setLockScreenActions(boolean enabled) {
+        if (lockScreenActions == enabled) return;
+        lockScreenActions = enabled;
+        cancelPendingInputEvents();
+        if (!enabled && locked) closeFolder();
+        for (TileView view : views) view.updateAccessibility();
+    }
+
+    /** True when the lock screen keeps {@code source} from acting (the stock unlock screen is asked for instead). */
+    boolean keyguardBlocks(TileSource source) {
+        return isDeviceLocked.getAsBoolean() && !lockScreenActions && !source.nativeTouchOnKeyguard();
+    }
+
     boolean hasTiles() {
         return !views.isEmpty();
     }
+
+    int pageCount() { return pageCount; }
+
+    /** Bounds of the tiles on {@code page} in grid coordinates, or false when the page has none. */
+    boolean pageContentBounds(int page, RectF out) {
+        boolean any = false;
+        for (TileView view : views) {
+            if (view.cell == null || layout.page(view.cell) != page || view.destination.isEmpty()) continue;
+            if (!any) out.set(view.destination);
+            else out.union(view.destination);
+            any = true;
+        }
+        return any;
+    }
+
 
     View dialogAnchor(String spec, boolean opening) {
         TileView tile = tiles.get(spec);
@@ -450,9 +544,14 @@ final class TileGrid extends ViewGroup {
     }
 
     void refreshPluginHosts(boolean mounted, boolean stockEditing) {
+        refreshPluginHosts(mounted, stockEditing, true);
+    }
+
+    /** {@code onScreen}: this grid's panel is the one shown, so its plug-in cards decide the plug-ins' sizes. */
+    void refreshPluginHosts(boolean mounted, boolean stockEditing, boolean onScreen) {
         for (TileView view : views) {
             if (view.source instanceof NativePluginTile plugin) {
-                plugin.refresh(view.nativeView, mounted, stockEditing);
+                plugin.refresh(view.nativeView, mounted, stockEditing, onScreen);
             }
         }
     }
@@ -771,6 +870,9 @@ final class TileGrid extends ViewGroup {
         lockGesture(true);
         if (resizing || removing) {
             view.setTranslationZ(dp(8));
+        } else {
+            // The stock editor's press: the tile under the finger sinks to 0.92 before it is lifted.
+            view.animateDragScale(DRAG_PRESS_SCALE);
         }
         view.invalidate();
         if (resizing) {
@@ -855,8 +957,10 @@ final class TileGrid extends ViewGroup {
                     moving = true;
                     view.updateTileName();
                     view.setTranslationZ(dp(8));
-                    view.animateDragScale(1.08f);
-                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    view.animateDragScale(DRAG_LIFT_SCALE);
+                    // The stock editor hides the "−" while a tile is carried and shows it again after the drop.
+                    view.removeHandle.animate().alpha(0).setDuration(120).start();
+                    StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
                 }
                 dragDx = dx;
                 dragDy = dy;
@@ -944,7 +1048,7 @@ final class TileGrid extends ViewGroup {
             resizeTargetLayout = requested.equals(origin) ? null : resizeChoices.get(requested);
             snap = requested;
             if (requested.equals(view.source.allowedSize(requested))) {
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
             }
         }
     }
@@ -1145,7 +1249,7 @@ final class TileGrid extends ViewGroup {
         presentedFolderTarget = folderHover;
         presentedFolderDrag = gesture;
         animateFolderHover(1);
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
     }
 
     private void clearFolderHover() {
@@ -1219,7 +1323,10 @@ final class TileGrid extends ViewGroup {
     }
 
     private void extractFolderTile(String folderId, TileView member, TileLayout.Cell destination) {
-        if (!editing || tiles.get(member.source.id()) != member) return;
+        if (!editing || tiles.get(member.source.id()) != member) {
+            diag("Folder drop: not extracted, editing=" + editing);
+            return;
+        }
         List<String> remaining = new ArrayList<>(folders.getOrDefault(folderId, List.of()));
         if (!remaining.remove(member.source.id())) return;
         if (remaining.size() < 2) folders.remove(folderId);
@@ -1227,8 +1334,13 @@ final class TileGrid extends ViewGroup {
         preferences.saveFolders(folders);
         member.cell = null;
         submit(installedSources);
-        if (destination == null || !views.contains(member)) return;
+        if (destination == null || !views.contains(member)) {
+            diag("Folder drop: " + member.source.id() + " placed by the grid, in grid=" + views.contains(member));
+            return;
+        }
         List<TileLayout.Cell> placements = layout.afterMove(occupied, member.cell, destination);
+        diag("Folder drop: " + member.source.id() + " from " + member.cell + " to " + destination
+                + (placements == null ? " has no room" : ""));
         if (placements == null) return;
         for (int i = 0; i < views.size(); i++) views.get(i).cell = placements.get(i);
         member.manuallyPlaced = true;
@@ -1237,14 +1349,52 @@ final class TileGrid extends ViewGroup {
         requestLayout();
     }
 
+    private static void diag(String text) {
+        ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                text, null);
+    }
+
     private void showFolder(TileView folder) {
-        if (locked || isDeviceLocked.getAsBoolean()) return;
+        if ((locked || isDeviceLocked.getAsBoolean()) && !lockScreenActions) return;
         closeFolder();
         List<TileView> members = folderMembers(folder.source.id());
         if (members.size() < 2) return;
         openFolder = new FolderPanel(folder, members);
         folderHost.addView(openFolder, new FrameLayout.LayoutParams(-1, -1));
         openFolder.requestFocus();
+        registerFolderBack();
+    }
+
+    private android.window.OnBackInvokedDispatcher folderBackDispatcher;
+    /** Back with a folder open folds the folder first; the next back closes the control centre. */
+    private final android.window.OnBackInvokedCallback folderBack = () -> {
+        FolderPanel panel = openFolder;
+        if (panel != null) panel.dismiss();
+        else unregisterFolderBack();
+    };
+
+    private void registerFolderBack() {
+        unregisterFolderBack();
+        try {
+            android.window.OnBackInvokedDispatcher dispatcher = folderHost.findOnBackInvokedDispatcher();
+            if (dispatcher == null) return;
+            dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,
+                    folderBack);
+            folderBackDispatcher = dispatcher;
+        } catch (RuntimeException error) {
+            android.util.Log.w(ControlCentreModule.TAG, "Unable to catch back for the folder", error);
+        }
+    }
+
+    private void unregisterFolderBack() {
+        android.window.OnBackInvokedDispatcher dispatcher = folderBackDispatcher;
+        folderBackDispatcher = null;
+        if (dispatcher == null) return;
+        try {
+            dispatcher.unregisterOnBackInvokedCallback(folderBack);
+        } catch (RuntimeException ignored) {
+            // The window is already gone.
+        }
     }
 
     void closeFolder() {
@@ -1267,6 +1417,7 @@ final class TileGrid extends ViewGroup {
         FolderPanel panel = openFolder;
         if (panel == null) return;
         openFolder = null;
+        unregisterFolderBack();
         panel.reset();
         if (panel.getParent() == folderHost) folderHost.removeView(panel);
         String id = panel.folder.source.id();
@@ -1308,6 +1459,10 @@ final class TileGrid extends ViewGroup {
         private TileView candidate, dragged;
         private FrameLayout originalCell;
         private TileLayout.Cell drop;
+        // While a member is carried past the pager's left or right edge, the grid turns to that page.
+        private int edgeDirection;
+        private final Runnable edgeTurn = this::turnEdgePage;
+        private ValueAnimator dragWidthMotion;
 
         FolderPanel(TileView folder, List<TileView> members) {
             super(TileGrid.this.getContext());
@@ -1468,6 +1623,16 @@ final class TileGrid extends ViewGroup {
                     }).start();
         }
 
+        /** Every member still shown by the card keeps its tile, so a new stock list need not close it. */
+        boolean survives(List<TileSource> sources) {
+            if (closing || dragged != null || !editing) return false;
+            for (TileView member : members) {
+                TileSource source = member.source;
+                if (tiles.get(source.id()) != member || sources.stream().noneMatch(next -> next == source)) return false;
+            }
+            return true;
+        }
+
         private void rememberCellPositions(FrameLayout removed) {
             previousCells.clear();
             for (FrameLayout cell : cells) {
@@ -1527,16 +1692,46 @@ final class TileGrid extends ViewGroup {
             animatedWidth = animatedHeight = 0;
         }
 
+        /**
+         * Where the closed folder tile rests, in this panel's coordinates. Measured from the tile's layout position,
+         * not its drawn one: the stock press shrinks the tile while it is touched, so the spot read when the folder
+         * opened was a few pixels in and down-right. Closing landed there, and the folder then slid up-left into
+         * its real place (리노, 12-10; ONextBox PR 92). Read again when closing, after the press has let go.
+         */
+        private void captureAnchor() {
+            View anchorView = preview == null ? folder.material : preview;
+            int x = 0, y = 0;
+            View view = anchorView;
+            while (view != folder && view.getParent() instanceof View parent) {
+                x += view.getLeft() - parent.getScrollX();
+                y += view.getTop() - parent.getScrollY();
+                view = parent;
+            }
+            if (view != folder || !(folder.getParent() instanceof View host)) {
+                anchorView.getLocationOnScreen(location);
+            } else {
+                host.getLocationOnScreen(location);
+                // Its own move (page and row motion) counts; its press scale does not.
+                location[0] += Math.round(folder.getLeft() + folder.getTranslationX()) - host.getScrollX() + x;
+                location[1] += Math.round(folder.getTop() + folder.getTranslationY()) - host.getScrollY() + y;
+            }
+            getLocationOnScreen(origin);
+            float left = location[0] - origin[0], top = location[1] - origin[1];
+            RectF previous = new RectF(anchor);
+            anchor.set(left, top, left + anchorView.getWidth(), top + anchorView.getHeight());
+            if (!previous.isEmpty() && (Math.abs(previous.left - anchor.left) > .5f
+                    || Math.abs(previous.top - anchor.top) > .5f)) {
+                ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                        "Folder close: closed spot moved by " + Math.round(anchor.left - previous.left) + ", "
+                        + Math.round(anchor.top - previous.top) + " px since it opened", null);
+            }
+        }
+
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             super.onLayout(changed, left, top, right, bottom);
             if (!started) {
                 started = true;
-                View anchorView = preview == null ? folder.material : preview;
-                anchorView.getLocationOnScreen(location);
-                getLocationOnScreen(origin);
-                anchor.set(location[0] - origin[0], location[1] - origin[1],
-                        location[0] - origin[0] + anchorView.getWidth(),
-                        location[1] - origin[1] + anchorView.getHeight());
+                captureAnchor();
                 if (preview == null) closedRadius = Math.min(anchor.width(), anchor.height()) * .225f;
                 folder.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 drawProgress(0);
@@ -1581,7 +1776,7 @@ final class TileGrid extends ViewGroup {
             float requested = configuredRadius(TileLayout.Span.LARGE, w, h);
             backdropRadius = requested >= 0 ? requested : closedRadius * Math.min(w, h) / closedSide;
             if (surface != null) {
-                preview.nativeTile.cornerRadius(surface, requested, backdropRadius, true);
+                preview.nativeTile.cornerRadius(surface, backdropRadius, backdropRadius, true);
             } else {
                 backdrop.invalidate();
             }
@@ -1613,21 +1808,25 @@ final class TileGrid extends ViewGroup {
                     member.setAlpha(i < FOLDER_PREVIEW_COUNT ? 1 : blendProgress((fraction - .17f) / .67f));
                     if (memberSpan.equals(TileLayout.Span.WIDE)) {
                         float wideAlpha = blendProgress((fraction - .22f) / .60f);
-                        member.folderWideProgress = wideAlpha;
-                        member.material.invalidate();
-                        member.caption.invalidate();
-                        View compact = member.renderers[0];
-                        if (compact != null) {
-                            compact.setScaleX(scaleY / scaleX);
-                            compact.setAlpha(1 - wideAlpha);
-                            compact.setVisibility(wideAlpha == 1 ? INVISIBLE : VISIBLE);
-                            if (member.nativeView != null) member.nativeView.setAlpha(wideAlpha);
-                        }
-                        member.caption.setAlpha(wideAlpha);
+                        drawFolderMemberWidth(member, wideAlpha, scaleY / scaleX);
                     }
                 }
             }
             invalidate();
+        }
+
+        private void drawFolderMemberWidth(TileView member, float wideAlpha, float compactScaleX) {
+            member.folderWideProgress = wideAlpha;
+            member.material.invalidate();
+            member.caption.invalidate();
+            View compact = member.renderers[0];
+            if (compact != null) {
+                compact.setScaleX(compactScaleX);
+                compact.setAlpha(1 - wideAlpha);
+                compact.setVisibility(wideAlpha == 1 ? INVISIBLE : VISIBLE);
+                if (member.nativeView != null) member.nativeView.setAlpha(wideAlpha);
+            }
+            member.caption.setAlpha(wideAlpha);
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -1705,6 +1904,8 @@ final class TileGrid extends ViewGroup {
                         || action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == pointer;
                 if (ended && outsideDrag) {
                     if (action != MotionEvent.ACTION_UP || index < 0) drop = null;
+                    diag("Folder drop: out at " + event.getRawX() + "," + event.getRawY() + " -> " + drop);
+                    removeCallbacks(edgeTurn);
                     closing = true;
                     if (folderFolded) post(() -> {
                         if (openFolder == this && closing) finishClosing();
@@ -1718,8 +1919,7 @@ final class TileGrid extends ViewGroup {
                         }
                     }
                     returnMember(target);
-                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
-                        || action == MotionEvent.ACTION_POINTER_UP && event.getPointerId(event.getActionIndex()) == pointer) {
+                } else if (ended) {
                     returnMember(-1);
                 }
                 return true;
@@ -1741,9 +1941,12 @@ final class TileGrid extends ViewGroup {
             originalCell.removeView(member);
             addView(member, new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.LEFT));
             member.setTranslationZ(dp(10));
+            member.setPivotX(width / 2f);
+            member.setPivotY(height / 2f);
+            // As before the stock swap: folder members lift to 1.08 on a plain 140 ms scale.
             member.animateDragScale(1.08f);
             moveMember(x, y);
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            StockHaptics.perform(this, HapticFeedbackConstants.LONG_PRESS);
         }
 
         private void moveMember(float x, float y) {
@@ -1751,15 +1954,41 @@ final class TileGrid extends ViewGroup {
             dragged.setTranslationX(x - origin[0] - offsetX);
             dragged.setTranslationY(y - origin[1] - offsetY);
             // Keep the hit region stationary while the card folds towards its anchor.
-            boolean outside = x < origin[0] + card.getLeft() || x >= origin[0] + card.getRight()
-                    || y < origin[1] + card.getTop() || y >= origin[1] + card.getBottom();
-            if (!outsideDrag && outside) {
+            float localX = x - origin[0], localY = y - origin[1];
+            boolean overOpenCard = localX >= card.getLeft() && localX < card.getRight()
+                    && localY >= card.getTop() && localY < card.getBottom();
+            boolean outside = !overOpenCard && !anchor.contains(localX, localY);
+            // Once out, the folder folds and stays folded for the rest of the drag, as in ONextBox (리노's video,
+            // 12-09). Folding back open whenever the finger crossed the card's edge again swapped the card,
+            // its backdrop and the preview surface on every crossing, which flickered.
+            if (outside && !outsideDrag) {
                 outsideDrag = true;
-                motion.animateTo(0);
+                animateDraggedWidth(0f);
+                captureAnchor();
+                motion.animateTo(0f);
+                moduleLog(android.util.Log.INFO, "Folder drag: member taken out, folder folds (one way)");
             }
             drop = outsideDrag ? folderDrop(x, y) : null;
+            scheduleEdgePage(outsideDrag ? x : -1);
             drawProgress(progress);
             invalidate();
+        }
+
+        private void animateDraggedWidth(float target) {
+            TileView member = dragged;
+            if (!memberSpan.equals(TileLayout.Span.WIDE) || member.renderers[0] == null) return;
+            if (dragWidthMotion != null) dragWidthMotion.cancel();
+            dragWidthMotion = ValueAnimator.ofFloat(member.folderWideProgress, target);
+            dragWidthMotion.setDuration(190);
+            dragWidthMotion.setInterpolator(new DecelerateInterpolator());
+            dragWidthMotion.addUpdateListener(animation -> {
+                float fraction = (float) animation.getAnimatedValue();
+                float compactScale = memberHeight / (float) cellWidth;
+                float scale = compactScale + (1f - compactScale) * fraction;
+                member.setScaleX(scale);
+                drawFolderMemberWidth(member, fraction, 1f / scale);
+            });
+            dragWidthMotion.start();
         }
 
         private void onFolderMotionSettled() {
@@ -1793,6 +2022,33 @@ final class TileGrid extends ViewGroup {
             extractFolderTile(folder.source.id(), member, destination);
         }
 
+        private void scheduleEdgePage(float x) {
+            int direction = 0;
+            if (x >= 0 && TileGrid.this.getParent() instanceof Pager pager) {
+                pager.getLocationOnScreen(location);
+                if (x < location[0] + dp(20)) direction = -1;
+                else if (x > location[0] + pager.getWidth() - dp(20)) direction = 1;
+            }
+            if (direction == edgeDirection) return;
+            removeCallbacks(edgeTurn);
+            edgeDirection = direction;
+            if (direction != 0) postDelayed(edgeTurn, EDGE_PAGE_DELAY_MS + 250);
+        }
+
+        private void turnEdgePage() {
+            if (dragged == null || edgeDirection == 0 || !(TileGrid.this.getParent() instanceof Pager pager)) return;
+            int next = pager.currentPage() + edgeDirection;
+            if (next >= 0 && next < pageCount && !pager.isSettlingPage()) {
+                pager.showPage(next, true);
+                StockHaptics.perform(this, HapticFeedbackConstants.CLOCK_TICK);
+                // The folded folder stays on its own page: it must not ride along over the next one.
+                card.setVisibility(INVISIBLE);
+                backdrop.setVisibility(INVISIBLE);
+            }
+            // Still at the edge: keep turning, one page at a time.
+            postDelayed(edgeTurn, EDGE_PAGE_DELAY_MS + 300);
+        }
+
         private TileLayout.Cell folderDrop(float x, float y) {
             if (!(TileGrid.this.getParent() instanceof Pager pager)) return null;
             pager.getLocationOnScreen(location);
@@ -1803,18 +2059,38 @@ final class TileGrid extends ViewGroup {
             int column = (int) ((x - location[0] - pageOffset(page) - gridLeft + gap / 2f) / pitch());
             int row = (int) ((y - location[1] - TileGrid.this.getPaddingTop() + gap / 2f) / pitch());
             if (column < 0 || column >= layout.columns || row < 0 || row >= layout.rowsPerPage) return null;
-            return new TileLayout.Cell(new TileLayout.Position(column, page * layout.rowsPerPage + row),
-                    TileLayout.Span.SMALL);
+            TileLayout.Cell under = new TileLayout.Cell(
+                    new TileLayout.Position(column, page * layout.rowsPerPage + row), TileLayout.Span.SMALL);
+            if (layout.isFree(under, occupied, null)) return under;
+            // Over a tile: the nearest empty cell of this page takes it, so nothing is pushed to another page.
+            TileLayout.Cell best = null;
+            int bestDistance = Integer.MAX_VALUE;
+            for (int r = 0; r < layout.rowsPerPage; r++) {
+                for (int c = 0; c < layout.columns; c++) {
+                    TileLayout.Cell cell = new TileLayout.Cell(
+                            new TileLayout.Position(c, page * layout.rowsPerPage + r), TileLayout.Span.SMALL);
+                    int distance = Math.abs(c - column) + Math.abs(r - row);
+                    if (distance < bestDistance && layout.isFree(cell, occupied, null)) {
+                        best = cell;
+                        bestDistance = distance;
+                    }
+                }
+            }
+            return best != null ? best : under;
         }
 
         private void returnMember(int target) {
             TileView member = dragged;
             FrameLayout cell = originalCell;
             if (member == null || cell == null) return;
+            if (dragWidthMotion != null) dragWidthMotion.cancel();
+            dragWidthMotion = null;
             dragged = null;
             originalCell = null;
             candidate = null;
             drop = null;
+            removeCallbacks(edgeTurn);
+            edgeDirection = 0;
             removeView(member);
             resetMemberTransform(member);
             member.releaseNativeView();
@@ -1876,6 +2152,7 @@ final class TileGrid extends ViewGroup {
             if (closing || removingCell != null || !previousCells.isEmpty()) return;
             returnMember(-1);
             closing = true;
+            captureAnchor();
             motion.animateTo(0);
         }
 
@@ -1887,6 +2164,10 @@ final class TileGrid extends ViewGroup {
 
         void reset() {
             closing = true;
+            removeCallbacks(edgeTurn);
+            edgeDirection = 0;
+            if (dragWidthMotion != null) dragWidthMotion.cancel();
+            dragWidthMotion = null;
             if (preview != null && dragged != null) preview.setThumbnailVisible(dragged.source.id(), true);
             dragged = null;
             originalCell = null;
@@ -1902,6 +2183,15 @@ final class TileGrid extends ViewGroup {
             if (surface != null && surface.getParent() == backdrop) {
                 backdrop.removeView(surface);
                 preview.addView(surface, 0, new FrameLayout.LayoutParams(-1, -1));
+                // The surface still has the open card's size until the next layout pass, and the stock
+                // material clips its outline to that stale size: square corners, mostly on the right, for
+                // a few frames while the card folds away. Give it the grid size before styling it.
+                int width = preview.getWidth(), height = preview.getHeight();
+                if (width > 0 && height > 0) {
+                    surface.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+                    surface.layout(0, 0, width, height);
+                }
                 preview.applyAppearance();
             }
             folder.verticalContent.setAlpha(anchorAlpha);
@@ -2054,14 +2344,15 @@ final class TileGrid extends ViewGroup {
         }
 
         private void applyAppearance() {
-            if (surface != null && surface.getParent() != this) return;
-            float requested = configuredRadius(TileLayout.Span.LARGE, getWidth(), getHeight());
-            radius = requested >= 0 ? requested : Math.min(getWidth(), getHeight()) * .225f;
-            if (surface != null) {
-                radius = nativeTile.cornerRadius(surface, requested, radius, true);
-                surface.invalidate();
-            }
+            updateSurfaceRadius(getWidth(), getHeight());
             invalidate();
+        }
+
+        private void updateSurfaceRadius(int width, int height) {
+            if (width <= 0 || height <= 0 || (surface != null && surface.getParent() != this)) return;
+            float requested = configuredRadius(TileLayout.Span.LARGE, width, height);
+            radius = requested >= 0 ? requested : Math.min(width, height) * .225f;
+            if (surface != null) nativeTile.cornerRadius(surface, radius, radius, true);
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
@@ -2159,6 +2450,7 @@ final class TileGrid extends ViewGroup {
 
         @Override protected void dispatchDraw(Canvas canvas) {
             int width = getWidth(), height = getHeight();
+            updateSurfaceRadius(width, height);
             applyTileStrokes();
             if (surface == null) {
                 paint.setColor(FOLDER_FALLBACK_COLOR);
@@ -2347,7 +2639,11 @@ final class TileGrid extends ViewGroup {
         }
         view.grip.setDragging(false);
         if (resizing) view.finishResizeVisual();
-        if (moving) view.animateDragScale(1f);
+        // Back to full size after the stock press (0.92) or the lift (1.1), on the same stock spring.
+        if (!resizing) view.animateDragScale(1f);
+        if (moving) {
+            view.removeHandle.animate().alpha(1).setDuration(160).start();
+        }
         view.setTranslationZ(0);
         gesture = null;
         pointer = -1;
@@ -2407,6 +2703,14 @@ final class TileGrid extends ViewGroup {
             }
         }
         PanelAnimation.RowPose pose = firstPose;
+        int lastAnimated = -1;
+        PanelAnimation.RowPose trailingPose = firstPose;
+        for (int i = 0; i < nativeRows.size(); i++) {
+            PanelAnimation.RowPose candidate = nativeRows.get(i);
+            if (candidate == null || candidate.isAtRest()) continue;
+            lastAnimated = i;
+            trailingPose = candidate;
+        }
         float previousBottom = Float.NEGATIVE_INFINITY;
         for (int first = 0; first < contentRows; ) {
             int pageRow = first % layout.rowsPerPage;
@@ -2417,8 +2721,9 @@ final class TileGrid extends ViewGroup {
             int end = first + 1;
             while (end < contentRows && joinedRows[end - 1]) end++;
             if (!nativeRows.isEmpty()) {
-                PanelAnimation.RowPose candidate = nativeRows.get(Math.min(pageRow, nativeRows.size() - 1));
-                if (candidate != null) pose = candidate;
+                PanelAnimation.RowPose candidate = pageRow < nativeRows.size() ? nativeRows.get(pageRow) : null;
+                if (pageRow > lastAnimated && lastAnimated >= 0) pose = trailingPose;
+                else if (candidate != null) pose = candidate;
             }
             PanelAnimation.RowPose rowPose = pose.withCascade(firstPose, cascade);
             float bandTop = getPaddingTop() + pageRow * pitch();
@@ -2426,16 +2731,13 @@ final class TileGrid extends ViewGroup {
             float proposedTop = bandTop + rowPose.offset() + pivot * (1 - rowPose.scale());
             // A tile spanning two rows makes both rows share a single native motion target.
             float clearance = Math.max(0, previousBottom + gap * rowPose.scale() - proposedTop);
-            int labelOverhang = 0;
             for (TileView view : views) {
                 if (view.cell.row() >= first && view.cell.row() < end) {
                     view.mirrorVerticalPose(rowPose, bandTop + pivot - view.getTop(), clearance);
-                    if (view.cell.row() == end - 1 && view.tileNameHost.getVisibility() == VISIBLE) {
-                        labelOverhang = compactLabelExtension();
-                    }
                 }
             }
-            previousBottom = proposedTop + clearance + (spanPixels(end - first) + labelOverhang) * rowPose.scale();
+            // Compact labels borrow the row gap in the resting layout, including during the opening animation.
+            previousBottom = proposedTop + clearance + spanPixels(end - first) * rowPose.scale();
             first = end;
         }
     }
@@ -2444,6 +2746,16 @@ final class TileGrid extends ViewGroup {
         for (TileView view : views) {
             view.mirrorVerticalPose(PanelAnimation.RowPose.REST, view.getHeight() / 2f, 0);
         }
+    }
+
+    android.graphics.Bitmap mediaArtworkFor(CharSequence track) {
+        for (TileView tile : views) {
+            if (tile.nativeView instanceof MediaTileLayout player) {
+                android.graphics.Bitmap artwork = player.artworkFor(track);
+                if (artwork != null) return artwork;
+            }
+        }
+        return null;
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -2490,6 +2802,15 @@ final class TileGrid extends ViewGroup {
         private float downX, downY;
         private long downTime = -1;
         private boolean paging, catalogOpen, shadeSwipe, editorGestureLocked, nativeGesture;
+
+        /** An extra rail panel's own pager: sideways slides page even when they start on a stock tile. */
+        private boolean pagesOverTiles;
+        /** This rail panel's slide was kept from the parents (requestDisallowInterceptTouchEvent) in this gesture. */
+        private boolean slideClaimed;
+        /** The cancel sent to the tiles when a slide starts: not this pager's own end of the slide. */
+        private boolean cancellingChildren;
+
+        void setPagesOverTiles(boolean pages) { pagesOverTiles = pages; }
         private int viewportHeight;
         private boolean draggableControl, controlGestureLocked;
         // A horizontal slide that starts on the ringer selector belongs to the selector alone: it must
@@ -2518,6 +2839,9 @@ final class TileGrid extends ViewGroup {
         }
 
         private TileGrid grid() { return (TileGrid) getChildAt(0); }
+
+        /** Height of {@code rows} grid rows, for panels laid out on the grid's metrics. */
+        int rowsHeight(int rows) { return getChildCount() == 0 ? 0 : grid().spanPixels(rows); }
 
         private int pagingDimension(String name, int defaultDp) {
             var resources = getResources();
@@ -2549,21 +2873,580 @@ final class TileGrid extends ViewGroup {
             return getParent() instanceof View panel ? panel.getWidth() : getMeasuredWidth();
         }
 
+        /** SystemUI's page indicator (OplusQSPageIndicator), drawn from here; null until first needed. */
+        private View stockDots;
+        private boolean stockDotsOn, stockDotsTried;
+        private Method stockDotsCount, stockDotsPosition;
+        private int stockDotsShown = -1;
+
+        void setStockDots(boolean on) {
+            if (stockDotsOn == on) return;
+            stockDotsOn = on;
+            ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                    "Page dots: stock OplusQSPageIndicator " + (on ? "on" : "off"), null);
+            invalidate();
+        }
+
+        private View stockDots() {
+            if (stockDotsTried) return stockDots;
+            stockDotsTried = true;
+            if (getChildCount() == 0 || !(getChildAt(0) instanceof TileGrid grid)) {
+                stockDotsTried = false;
+                return null;
+            }
+            try {
+                Class<?> type = grid.stockClasses.loadClass("com.oplus.systemui.qs.base.widget.OplusQSPageIndicator");
+                stockDots = (View) type.getConstructor(Context.class).newInstance(getContext());
+                stockDotsCount = type.getMethod("setDotsCount", int.class);
+                stockDotsPosition = type.getMethod("setCurrentPosition", float.class, int.class);
+                ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                        "Page dots: using SystemUI OplusQSPageIndicator", null);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                stockDots = null;
+                ControlCentreModule.moduleLog(android.util.Log.WARN, ControlCentreModule.TAG,
+                        "Page dots: stock indicator unavailable, keeping the grid's own dots", unavailable);
+            }
+            return stockDots;
+        }
+
+        /**
+         * Draws the stock page dots under the tiles: the grid's pages, or with the rail on, the rail's panels.
+         * Unlike the grid's own dots they stay, as on the stock control centre. False if they can't be drawn.
+         */
+        private boolean drawStockDots(Canvas canvas, boolean moving) {
+            View dots = stockDots();
+            if (dots == null || getWidth() == 0) return false;
+            if (catalogOpen) return true;
+            boolean panels = stackMode && railShown;
+            int count = panels ? panelCount() : grid().pageCount;
+            if (count <= 1) return true;
+            float position = panels ? panelProgress() : getScrollX() / (float) Math.max(1, grid().pageStep);
+            position = Math.max(0, Math.min(count - 1, position));
+            int index = (int) Math.floor(position);
+            try {
+                if (stockDotsShown != count) {
+                    stockDotsCount.invoke(dots, count);
+                    stockDotsShown = count;
+                }
+                stockDotsPosition.invoke(dots, position - index, index);
+            } catch (ReflectiveOperationException | RuntimeException failed) {
+                stockDots = null;
+                ControlCentreModule.moduleLog(android.util.Log.WARN, ControlCentreModule.TAG,
+                        "Page dots: stock indicator failed, back to the grid's own dots", failed);
+                return false;
+            }
+            dots.measure(MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            int w = dots.getMeasuredWidth(), h = dots.getMeasuredHeight();
+            if (dots.getWidth() != w || dots.getHeight() != h) dots.layout(0, 0, w, h);
+            TileGrid.IndicatorPose anchor = grid().indicatorPose(0);
+            TileGrid.IndicatorPose pose = shadeSwipe && !moving ? grid().indicatorPose(page) : anchor;
+            float x = getScrollX() + (getWidth() - w) / 2f + (shadeSwipe ? pose.horizontal() : 0);
+            float y = anchor.bottom() + indicatorSpace(this) * .47f - h / 2f;
+            int save = pose.alpha() < 1
+                    ? canvas.saveLayerAlpha(x, y, x + w, y + h, Math.round(255 * Math.max(0, pose.alpha())))
+                    : canvas.save();
+            canvas.translate(x, y);
+            dots.draw(canvas);
+            canvas.restoreToCount(save);
+            return true;
+        }
+
         static int indicatorSpace(View view) {
             return Math.round(18 * view.getResources().getDisplayMetrics().density);
         }
 
         int currentPage() { return page; }
 
+        int pageCount() { return getChildCount() == 0 ? 1 : grid().pageCount; }
+
+        /** Scroll position in pages (1.5 = halfway between the second and third page). */
+        float pageProgress() {
+            int step = getChildCount() == 0 ? 0 : grid().pageStep;
+            return step <= 0 ? page : getScrollX() / (float) step;
+        }
+
+        private Runnable pageScrollListener;
+        private boolean railShown;
+
+        /** Called whenever the pages scroll, for the page rail. */
+        void setPageScrollListener(Runnable listener) { pageScrollListener = listener; }
+
+        /** While the page rail is shown it replaces the dots under the grid. */
+        void setRailShown(boolean shown) {
+            if (railShown == shown) return;
+            railShown = shown;
+            invalidate();
+        }
+
+        @Override protected void onScrollChanged(int left, int top, int oldLeft, int oldTop) {
+            super.onScrollChanged(left, top, oldLeft, oldTop);
+            for (int i = 1; i < getChildCount(); i++) getChildAt(i).setTranslationX(left);
+            if (pageScrollListener != null) pageScrollListener.run();
+        }
+
+        // ---- Page rail panels -------------------------------------------------------------------------
+        // With the rail on, the panels are the main grid page, the media panel (when there is one) and the
+        // extra grid pages. While the finger is on the rail the panel shrinks in the centre;
+        // moving to another mark swaps the small panel for that one with a short vertical cross-fade (no
+        // neighbours shown). The panel is drawn live from the real views each frame, so media progress keeps
+        // moving. When the finger lifts, the chosen panel springs back to full size. Horizontal page swipes
+        // are off in this mode: the rail replaces them.
+        // About 74% of the screen's width, like the stock reference (was 63%, which 리노 found too small).
+        private static final float STACK_SCALE = .74f;
+        private int fromPanel, toPanel, swapDirection = 1;
+        private float swap = 1;
+        private ValueAnimator swapAnimator;
+        private View mediaPage, showingView;
+        /** Told whenever the panel on screen changes. */
+        Runnable panelChanged;
+        /** Told as soon as the rail heads for a panel (before it shows), with that panel's view or null for a grid page. */
+        java.util.function.Consumer<View> panelTargeted;
+        private final List<View> panelViews = new ArrayList<>();
+        private boolean stackMode, stackDrawing, tapSwitching;
+        private float stackScale = 1, stackPosition;
+        private int pendingPanel = -1;
+        private ValueAnimator stackScaleAnimator;
+
+        void setStackMode(boolean on) {
+            if (stackMode == on) return;
+            stackMode = on;
+            if (!on) {
+                cancelStack();
+                showingView = null;
+            }
+            updatePanelTouch();
+            invalidate();
+        }
+
+        void setMediaPage(View page) {
+            if (mediaPage == page) return;
+            if (mediaPage != null) removeView(mediaPage);
+            mediaPage = page;
+            if (page != null) {
+                addView(page, new FrameLayout.LayoutParams(-1, -1));
+                page.setTranslationX(getScrollX());
+            }
+            if (showingView != null && showingView != page && showingView == mediaPage) showingView = null;
+            requestLayout();
+            invalidate();
+        }
+
+        boolean hasMediaPanel() { return mediaPage != null; }
+
+        /** Adds an independent extra panel after the others. */
+        void addPanelView(View panel) {
+            panelViews.add(panel);
+            addView(panel, new FrameLayout.LayoutParams(-1, -1));
+            panel.setTranslationX(getScrollX());
+            requestLayout();
+            invalidate();
+        }
+
+        void removePanelView(View panel) {
+            if (!panelViews.remove(panel)) return;
+            if (showingView == panel) {
+                showingView = null;
+                showPage(0, false);
+            }
+            removeView(panel);
+            requestLayout();
+            invalidate();
+        }
+
+        int panelCount() { return pageCount() + (mediaPage != null ? 1 : 0) + panelViews.size(); }
+
+        /** Lets only the panel on screen take touches; the main grid gets them when no panel view is shown. */
+        private void updatePanelTouch() {
+            if (panelChanged != null) panelChanged.run();
+            for (int i = 1; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                boolean on = stackMode && child == showingView;
+                if (child instanceof RailPanel panel) panel.setTouchable(on);
+                else if (child instanceof RailMediaPanel media) media.setTouchable(on);
+            }
+        }
+
+        @Override public void onViewAdded(View child) {
+            super.onViewAdded(child);
+            updatePanelTouch();
+        }
+
+        /**
+         * Panels in rail order: grid page 1, the media panel, the main grid's other pages, then the extra
+         * panels. Returns the grid page of a panel, or -1 for a panel that is a view of its own.
+         */
+        int pageOfPanel(int panel) {
+            if (panel <= 0) return 0;
+            int rest = panel - 1;
+            if (mediaPage != null) {
+                if (rest == 0) return -1;
+                rest--;
+            }
+            return rest < pageCount() - 1 ? rest + 1 : -1;
+        }
+
+        /** The view of a panel that is not a grid page, or null. */
+        View viewOfPanel(int panel) {
+            if (panel <= 0) return null;
+            int rest = panel - 1;
+            if (mediaPage != null) {
+                if (rest == 0) return mediaPage;
+                rest--;
+            }
+            rest -= pageCount() - 1;
+            return rest >= 0 && rest < panelViews.size() ? panelViews.get(rest) : null;
+        }
+
+        int panelOfPage(int gridPage) {
+            return mediaPage == null || gridPage == 0 ? gridPage : gridPage + 1;
+        }
+
+        int panelOfView(View view) {
+            if (view == mediaPage) return 1;
+            int index = panelViews.indexOf(view);
+            return index < 0 ? -1 : (mediaPage != null ? 1 : 0) + pageCount() + index;
+        }
+
+        PageRail.Kind panelKind(int panel) {
+            if (panel == 0 || pageOfPanel(panel) > 0) return PageRail.Kind.MAIN;
+            return viewOfPanel(panel) == mediaPage && mediaPage != null ? PageRail.Kind.MEDIA : PageRail.Kind.PANEL;
+        }
+
+        /** True while a rail panel view (media or extra panel) is on screen instead of the main grid. */
+        boolean showsPanelView() { return stackMode && showingView != null; }
+
+        /**
+         * The panel the rail is heading to while a swap runs or a release is pending, else the one on screen. Plug-in
+         * cards are sized for this panel: sized for the panel still on screen, the main card took My Devices back
+         * right after the rail panel had taken it (log 15:20, two moves 15 ms apart), and showed it squared.
+         */
+        int targetPanel() {
+            if (pendingPanel >= 0) return pendingPanel;
+            if (swapAnimator != null && swapAnimator.isRunning()) return toPanel;
+            return currentPanel();
+        }
+
+        boolean switchingPanels() {
+            return stackMode && (pendingPanel >= 0 || swapAnimator != null && swapAnimator.isRunning());
+        }
+
+        int currentPanel() { return showingView != null ? panelOfView(showingView) : panelOfPage(page); }
+
+        /** Position in panels, for the rail's marks. */
+        float panelProgress() {
+            return stackActive() ? stackPosition : currentPanel();
+        }
+
+        private boolean stackActive() {
+            return tapSwitching || stackScale < 1 || stackScaleAnimator != null && stackScaleAnimator.isRunning();
+        }
+
+        /** The finger touched the rail: shrink the stack around the current panel. */
+        void beginStack() {
+            if (!stackMode || panelCount() == 0) return;
+            pendingPanel = -1;
+            if (!stackActive()) {
+                if (swapAnimator != null) swapAnimator.cancel();
+                fromPanel = toPanel = currentPanel();
+                stackPosition = toPanel;
+                swap = 1;
+            }
+            tapSwitching = false;
+            animateStackScale(STACK_SCALE, 260, new android.view.animation.PathInterpolator(.2f, 0, 0, 1));
+        }
+
+        /** The finger is over {@code panel}'s mark: swap the small panel for it. */
+        void scrubToPanel(int panel) {
+            swapToPanel(panel, false);
+        }
+
+        void tapPanel(int panel) {
+            if (!stackMode || panelCount() == 0) return;
+            if (!tapSwitching && stackActive()) {
+                endStack(panel);
+                return;
+            }
+            if (!tapSwitching) {
+                fromPanel = toPanel = currentPanel();
+                swap = 1;
+            }
+            swapToPanel(panel, true);
+        }
+
+        private void swapToPanel(int panel, boolean commitOnEnd) {
+            if (!stackMode) return;
+            panel = Math.max(0, Math.min(panelCount() - 1, panel));
+            if (panel == toPanel) return;
+            fromPanel = swap < .5f ? fromPanel : toPanel;
+            toPanel = panel;
+            swapDirection = toPanel >= fromPanel ? 1 : -1;
+            stackPosition = panel;
+            // Plug-in cards (My Devices) take their size from the panel on screen: let the coming panel size them
+            // now, or its card showed at the other panel's size and grew once it had arrived (리노, 12-09).
+            if (panelTargeted != null) panelTargeted.accept(viewOfPanel(panel));
+            ValueAnimator previous = swapAnimator;
+            swapAnimator = ValueAnimator.ofFloat(0, 1);
+            if (previous != null) previous.cancel();
+            tapSwitching = commitOnEnd;
+            swapAnimator.setDuration(230);
+            swapAnimator.setInterpolator(new android.view.animation.PathInterpolator(.3f, 0, .1f, 1));
+            swapAnimator.addUpdateListener(frame -> {
+                swap = (float) frame.getAnimatedValue();
+                invalidate();
+            });
+            if (commitOnEnd) {
+                int target = panel;
+                swapAnimator.addListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator animation) {
+                        if (swapAnimator != animation || !tapSwitching) return;
+                        tapSwitching = false;
+                        commitPanel(target);
+                    }
+                });
+            }
+            swap = 0;
+            swapAnimator.start();
+        }
+
+        /** The finger lifted: bring {@code panel} to the centre and grow it back into place. */
+        void endStack(int panel) {
+            if (!stackMode) return;
+            panel = Math.max(0, Math.min(panelCount() - 1, panel));
+            scrubToPanel(panel);
+            pendingPanel = panel;
+            animateStackScale(1, 420, new android.view.animation.OvershootInterpolator(.9f));
+        }
+
+        private View panelViewAfterLayout;
+
+        /**
+         * Shows the panel of {@code view} once the next layout is done. Its index is looked up only then: the
+         * main grid's page count (which comes before the extra panels) can change meanwhile, as when the stock
+         * catalog closes in edit mode, and an index taken earlier would show the panel next to it.
+         */
+        void showViewAfterLayout(View view) {
+            panelViewAfterLayout = view;
+            requestLayout();
+        }
+
+        /** Shows {@code panel} at once (after adding or removing a panel). */
+        void showPanel(int panel) {
+            if (panelCount() == 0) return;
+            panel = Math.max(0, Math.min(panelCount() - 1, panel));
+            if (stackActive()) {
+                endStack(panel);
+                return;
+            }
+            commitPanel(panel);
+        }
+
+        private void commitPanel(int panel) {
+            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) {
+                media.setTransitionAlpha(1f);
+                media.setLayered(false);
+            }
+            View view = viewOfPanel(panel);
+            showingView = view;
+            updatePanelTouch();
+            if (view == null) showPage(pageOfPanel(panel), false);
+            stackPosition = panel;
+            invalidate();
+        }
+
+        private void animateStackScale(float target, long duration, android.animation.TimeInterpolator curve) {
+            if (stackScaleAnimator != null) stackScaleAnimator.cancel();
+            if (stackScale == target) {
+                finishStackIfDone();
+                return;
+            }
+            stackScaleAnimator = ValueAnimator.ofFloat(stackScale, target);
+            stackScaleAnimator.setDuration(duration);
+            stackScaleAnimator.setInterpolator(curve);
+            stackScaleAnimator.addUpdateListener(frame -> {
+                // The release overshoots a little past full size, like a spring, before it settles.
+                stackScale = (float) frame.getAnimatedValue();
+                if (frame.getAnimatedFraction() >= 1) stackScale = target;
+                invalidate();
+                if (frame.getAnimatedFraction() >= 1) finishStackIfDone();
+            });
+            stackScaleAnimator.start();
+        }
+
+        private void finishStackIfDone() {
+            if (stackScale < 1 || pendingPanel < 0) return;
+            int panel = pendingPanel;
+            pendingPanel = -1;
+            if (swapAnimator != null) swapAnimator.end();
+            commitPanel(panel);
+        }
+
+        private void cancelStack() {
+            tapSwitching = false;
+            if (stackScaleAnimator != null) stackScaleAnimator.cancel();
+            if (swapAnimator != null) swapAnimator.cancel();
+            swap = 1;
+            stackScale = 1;
+            pendingPanel = -1;
+            if (mediaPage instanceof RailMediaPanel media && media.usesStockCard()) {
+                media.setTransitionAlpha(1f);
+                media.setLayered(false);
+            }
+        }
+
+        @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+            if (!stackDrawing) {
+                if (child == getChildAt(0)) {
+                    if (stackMode && showingView != null) return false;
+                } else if (!stackMode || child != showingView) {
+                    return false;
+                }
+            }
+            return super.drawChild(canvas, child, drawingTime);
+        }
+
+        private void drawStack(Canvas canvas, long drawingTime) {
+            int width = getWidth(), viewport = viewportHeight();
+            float density = getResources().getDisplayMetrics().density;
+            float shrink = Math.max(0, Math.min(1, (1 - stackScale) / (1 - STACK_SCALE)));
+            float centerX = getScrollX() + width / 2f, centerY = viewport * .5f;
+            // Small panels sit in the middle of the screen, across and down.
+            getLocationOnScreen(screenOffset);
+            android.util.DisplayMetrics display = getResources().getDisplayMetrics();
+            screenCenterX = getScrollX() + display.widthPixels / 2f - screenOffset[0];
+            screenCenterY = display.heightPixels / 2f - screenOffset[1];
+            float travel = 36 * density;
+            // Tapping into or out of the media panel used to fade the old panel out completely before the new one
+            // came in (immo 1.0.149), so halfway nothing was drawn and the home screen showed (리노, 12-09). The stock
+            // card is drawn in its own layer while panels move (ONextBox PR 77), so cross-fade as ONextBox does.
+            boolean involvesNativeMedia = tapSwitching && mediaPage instanceof RailMediaPanel media
+                    && media.usesStockCard() && (viewOfPanel(fromPanel) == media || viewOfPanel(toPanel) == media);
+            if (involvesNativeMedia && swap > 0 && swap < 1 && !loggedMediaCrossFade) {
+                loggedMediaCrossFade = true;
+                ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                        "Rail media: tap switch cross-fades with the media panel (no blank frame)", null);
+            }
+            float outgoing = 1 - swap;
+            float incoming = swap;
+            stackDrawing = true;
+            // Only the tile area shows while panels shrink and swap: nothing spills over the header above it.
+            int clip = canvas.save();
+            canvas.clipRect(getScrollX(), 0, getScrollX() + width, getHeight());
+            try {
+                if (swap < 1) {
+                    drawPanel(canvas, drawingTime, fromPanel,
+                            tapSwitching ? 0f : -swapDirection * travel * swap,
+                            outgoing, centerX, centerY, width, viewport);
+                }
+                drawPanel(canvas, drawingTime, toPanel,
+                        tapSwitching ? 0f : swapDirection * travel * (1 - swap),
+                        incoming, centerX, centerY, width, viewport);
+            } finally {
+                canvas.restoreToCount(clip);
+                stackDrawing = false;
+            }
+            // Live content: the views keep updating (media progress and so on) while the panel is small.
+            postInvalidateOnAnimation();
+        }
+
+        private final RectF contentBox = new RectF();
+        private final int[] screenOffset = new int[2];
+        private float screenCenterX, screenCenterY;
+
+        /** Bounds of a panel's tiles in panel coordinates (0 at the panel's left edge). */
+        private boolean contentBounds(View view, int gridPage, RectF out) {
+            if (view instanceof RailPanel railPanel) return railPanel.contentBounds(out);
+            if (view instanceof RailMediaPanel media) return media.contentBounds(out);
+            if (view != null) return false;
+            if (!grid().pageContentBounds(gridPage, out)) return false;
+            out.offset(-grid().pageOffset(gridPage), 0);
+            return true;
+        }
+
+        private boolean loggedMediaLayer, loggedMediaCrossFade;
+
+        private void drawPanel(Canvas canvas, long drawingTime, int panel, float dy, float alpha,
+                               float centerX, float centerY, int width, int viewport) {
+            if (alpha <= 0 || panel < 0 || panel >= panelCount()) return;
+            View view = viewOfPanel(panel);
+            int gridPage = pageOfPanel(panel);
+            if (view == null && gridPage < 0) return;
+            float margin = 24 * getResources().getDisplayMetrics().density;
+            float dx = 0f;
+            // The small panel is centred sideways on its tiles and its top edge sits on the same line for every
+            // panel (the top of the tile area); it grows back to its real place as it returns to full size.
+            float shrink = Math.max(0, Math.min(1, (1 - stackScale) / (1 - STACK_SCALE)));
+            if (shrink > 0 && contentBounds(view, gridPage, contentBox)) {
+                // Centre the scaled tiles on the screen's centre.
+                float scaledX = centerX + (getScrollX() + contentBox.centerX() - centerX) * stackScale;
+                float scaledY = centerY + (contentBox.centerY() - centerY) * stackScale;
+                dx += (screenCenterX - scaledX) * shrink;
+                dy += (screenCenterY - scaledY) * shrink;
+            }
+            int save = canvas.save();
+            canvas.translate(dx, dy);
+            canvas.scale(stackScale, stackScale, centerX, centerY);
+            float sideMargin = tapSwitching ? 0f : margin;
+            canvas.clipRect(getScrollX() - sideMargin, -margin, getScrollX() + width + sideMargin, viewport + margin);
+            // The panel crossing stays as before PR 17 (the middle overlap came back with the PR 17 changes).
+            // Only ONextBox PR 77 (038f9b1) is kept: while the panels shrink or fade, the stock card's glass
+            // sampled the window behind the shade and the home screen showed through (리노, 12-09). Draw the card
+            // into its own layer then; at rest it keeps the stock glass.
+            boolean stockCard = view instanceof RailMediaPanel media && media.usesStockCard();
+            if (stockCard && shrink <= 0 && alpha >= 1) {
+                view.setTransitionAlpha(1f);
+                ((RailMediaPanel) view).setLayered(false);
+            } else if (stockCard) {
+                view.setTransitionAlpha(1f);
+                ((RailMediaPanel) view).setLayered(true);
+                if (!loggedMediaLayer) {
+                    loggedMediaLayer = true;
+                    ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG,
+                            "Rail media: stock card drawn in its own layer while panels shrink (no home screen through it)", null);
+                }
+                canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
+                        viewport + margin, Math.round(255 * alpha));
+            } else if (alpha < 1) {
+                canvas.saveLayerAlpha(getScrollX() - margin, -margin, getScrollX() + width + margin,
+                        viewport + margin, Math.round(255 * alpha));
+            }
+            if (view != null) {
+                drawChild(canvas, view, drawingTime);
+            } else {
+                canvas.translate(getScrollX() - grid().pageOffset(gridPage), 0);
+                drawChild(canvas, grid(), drawingTime);
+            }
+            canvas.restoreToCount(save);
+        }
+
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             setMeasuredDimension(MeasureSpec.getSize(widthSpec), MeasureSpec.getSize(heightSpec));
             grid().measure(MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY));
+            for (int i = 1; i < getChildCount(); i++) {
+                getChildAt(i).measure(MeasureSpec.makeMeasureSpec(getMeasuredWidth(), MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(viewportHeight(), MeasureSpec.EXACTLY));
+            }
         }
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             TileGrid grid = grid();
             grid.layout(0, 0, grid.getMeasuredWidth(), grid.getMeasuredHeight());
+            for (int i = 1; i < getChildCount(); i++) {
+                View panel = getChildAt(i);
+                panel.layout(0, 0, panel.getMeasuredWidth(), panel.getMeasuredHeight());
+                panel.setTranslationX(getScrollX());
+            }
+            if (panelViewAfterLayout != null) {
+                View view = panelViewAfterLayout;
+                panelViewAfterLayout = null;
+                post(() -> {
+                    int panel = panelOfView(view);
+                    RailPanel.trace("Rail: show panel view again at " + panel + " (pages " + pageCount()
+                            + ", showing " + currentPanel() + ")");
+                    if (panel >= 0) showPanel(panel);
+                });
+            }
             if (laidOutPageStep != grid.pageStep || page >= grid.pageCount) {
                 laidOutPageStep = grid.pageStep;
                 showPage(Math.min(page, grid.pageCount - 1), false);
@@ -2576,6 +3459,20 @@ final class TileGrid extends ViewGroup {
                 return false;
             }
             if (catalogOpen) return false;
+            if (stackMode && stackActive()) return false;
+            if (stackMode && showingView != null) {
+                // Seekbars and tiles in the panel may lock the gesture against the shade and the panel pager.
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    draggableControl = true;
+                    controlGestureLocked = false;
+                }
+                MotionEvent local = MotionEvent.obtain(event);
+                local.offsetLocation(getScrollX() - showingView.getLeft() - showingView.getTranslationX(),
+                        -showingView.getTop());
+                boolean handled = showingView.dispatchTouchEvent(local);
+                local.recycle();
+                return handled;
+            }
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 TileGrid grid = grid();
                 clearPagingVelocity();
@@ -2588,6 +3485,7 @@ final class TileGrid extends ViewGroup {
                 downX = event.getRawX();
                 downY = event.getRawY();
                 downTime = event.getDownTime();
+                slideClaimed = false;
                 startScroll = getScrollX();
                 paging = false;
                 nativeGesture = false;
@@ -2595,12 +3493,12 @@ final class TileGrid extends ViewGroup {
                 controlGestureLocked = false;
                 TileView tile = grid().at(event.getX() + getScrollX(), event.getY());
                 draggableControl = !grid.editing && tile != null
-                        && (!grid.isDeviceLocked.getAsBoolean() || tile.source.nativeTouchOnKeyguard())
-                        && (tile.source instanceof NativeWidgets.Slider
+                        && !grid.keyguardBlocks(tile.source)
+                        && (tile.source instanceof NativeWidgets.Slider || tile.source instanceof NativeWidgets.SliderCard
                         || tile.source instanceof NativeWidgets.Media && tile.cell.span().rows() > 1);
                 endRingerSlide();
                 if (!grid.editing && tile != null && tile.nativeView != null
-                        && (!grid.isDeviceLocked.getAsBoolean() || tile.source.nativeTouchOnKeyguard())
+                        && !grid.keyguardBlocks(tile.source)
                         && tile.source instanceof NativeTile ringer && ringer.isThreeStageView(tile.nativeView)) {
                     ringerSource = ringer;
                     ringerAnchor = tile.nativeView;
@@ -2619,6 +3517,38 @@ final class TileGrid extends ViewGroup {
             if (ringerSource != null && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
                 // Interception callbacks may be skipped after the selector locks the gesture.
                 wantsPageSwipe(event);
+            }
+            if (pagesOverTiles && !slideClaimed && !editorGestureLocked && ringerSource == null
+                    && (paging || startsPageSlide(event)) && getParent() != null) {
+                // On a tile the stock tile itself keeps the parents off the slide; on an empty spot nothing does,
+                // and a parent took the slide. Keep the parents off it here.
+                slideClaimed = true;
+                getParent().requestDisallowInterceptTouchEvent(true);
+                RailPanel.trace("Rail: extra panel claims the sideways slide on page " + page);
+            }
+            if (pagesOverTiles && !paging && !editorGestureLocked && !controlGestureLocked && ringerSource == null
+                    && event.getActionMasked() == MotionEvent.ACTION_MOVE && wantsPageSwipe(event)) {
+                if (!slideClaimed && getParent() != null) {
+                    slideClaimed = true;
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                // A stock tile under the finger asks its parents not to intercept, so onInterceptTouchEvent never
+                // sees the slide outside edit mode. Take the sideways slide here: the tile gets a cancel, and the
+                // rest of the gesture comes to onTouchEvent.
+                paging = true;
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                // With no tile under the finger (an empty spot) the cancel comes back to this pager's own
+                // onTouchEvent, which ended the slide at once: every move snapped back to the page it started on.
+                cancellingChildren = true;
+                try {
+                    super.dispatchTouchEvent(cancel);
+                } finally {
+                    cancellingChildren = false;
+                }
+                cancel.recycle();
+                movePage(event);
+                return true;
             }
             boolean handled = super.dispatchTouchEvent(event);
             if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
@@ -2643,6 +3573,20 @@ final class TileGrid extends ViewGroup {
             if (!paging && getParent() != null) getParent().requestDisallowInterceptTouchEvent(lock);
         }
 
+        /**
+         * A sideways slide that can turn this panel's page has begun (not yet past the slop). On an empty spot no
+         * stock tile keeps the parents off it, and the stock shade pager takes sideways slides at its own, shorter
+         * slop: a rail panel claims the slide from the start, either way.
+         */
+        boolean startsPageSlide(MotionEvent event) {
+            if (catalogOpen || downTime != event.getDownTime() || nativeGesture) return false;
+            if (paging) return true;
+            if (event.getActionMasked() != MotionEvent.ACTION_MOVE || event.getPointerCount() != 1) return false;
+            float x = event.getRawX() - downX, y = event.getRawY() - downY;
+            if (Math.abs(x) < slop / 3f || Math.abs(x) < Math.abs(y)) return false;
+            return x < 0 ? page + 1 < grid().pageCount : page > 0;
+        }
+
         boolean wantsPageSwipe(MotionEvent event) {
             if (catalogOpen || downTime != event.getDownTime()) return false;
             int action = event.getActionMasked();
@@ -2665,7 +3609,9 @@ final class TileGrid extends ViewGroup {
             float y = event.getRawY() - downY;
             float startSlop = usesLandscapePaging() ? slop * 1.6f : slop;
             if (Math.max(Math.abs(x), Math.abs(y)) <= startSlop) return false;
-            if (Math.abs(x) > Math.abs(y) && (x < 0 ? page + 1 < grid().pageCount : page > 0)) return true;
+            // With the rail, the main panel still pages sideways through its own pages.
+            if ((!stackMode || showingView == null) && Math.abs(x) > Math.abs(y)
+                    && (x < 0 ? page + 1 < grid().pageCount : page > 0)) return true;
             nativeGesture = true;
             return false;
         }
@@ -2696,6 +3642,7 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
+            if (cancellingChildren) return true;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_MOVE -> {
                     if (!paging && !editorGestureLocked && !controlGestureLocked && ringerSource == null
@@ -2830,6 +3777,9 @@ final class TileGrid extends ViewGroup {
             removeCallbacks(fadeIndicator);
             if (indicatorFade != null) indicatorFade.cancel();
             indicatorAlpha = 0;
+            cancelStack();
+            showingView = null;
+            updatePanelTouch();
             showPage(0, false);
         }
 
@@ -2874,6 +3824,10 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override protected void dispatchDraw(Canvas canvas) {
+            if (stackMode && stackActive() && getChildCount() > 0) {
+                drawStack(canvas, getDrawingTime());
+                return;
+            }
             int save = canvas.save();
             int left = getScrollX();
             int right = left + getWidth();
@@ -2889,7 +3843,9 @@ final class TileGrid extends ViewGroup {
             canvas.clipRect(left, clip.top, right, catalogOpen ? viewportHeight() : clip.bottom);
             super.dispatchDraw(canvas);
             int pages = grid().pageCount;
-            if (pages > 1 && !catalogOpen && indicatorAlpha > 0 && getWidth() > 0) {
+            if (stockDotsOn && drawStockDots(canvas, moving)) {
+                // SystemUI's own page dots are drawn instead (설정: 순정 페이지 점).
+            } else if (pages > 1 && !catalogOpen && (!railShown || showingView == null) && indicatorAlpha > 0 && getWidth() > 0) {
                 float step = Math.min(indicatorSpace(this) * .46f, getWidth() / (float) pages);
                 float progress = getScrollX() / (float) grid().pageStep;
                 IndicatorPose anchor = grid().indicatorPose(0);
@@ -2933,6 +3889,9 @@ final class TileGrid extends ViewGroup {
         final RectF destination = new RectF();
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final TextPaint text = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        String[] folderLabel;
+        String folderLabelText;
+        int folderLabelWidth;
         final RectF surface = new RectF();
         final FrameLayout pageContent, verticalContent;
         final FrameLayout material;
@@ -2956,11 +3915,17 @@ final class TileGrid extends ViewGroup {
         float morphGlyphX, morphGlyphY, morphGlyphSize;
         float wideRadius;
         View compactSurface;
+        float whiteStateAmount;
+        float whiteStateTarget;
         float whiteDetailFade = 1;
         float folderWideProgress = 1;
+        ValueAnimator whiteStateMotion;
         ValueAnimator detailMaterial;
         View nativeView;
         TileLayout.Span renderedSpan;
+        private final Runnable refreshTileCorners = () -> {
+            if (isAttachedToWindow() && isLaidOut()) applyTileCorners();
+        };
 
         TileView(TileSource source) {
             super(TileGrid.this.getContext());
@@ -2979,6 +3944,8 @@ final class TileGrid extends ViewGroup {
                     if (nativeView == null) drawFallback(canvas);
                 }
                 @Override protected void dispatchDraw(Canvas canvas) {
+                    if (source instanceof NativeTile && (TileLayout.Span.LARGE.equals(renderedSpan)
+                            || TileLayout.Span.WIDE.equals(renderedSpan))) applyTileCorners();
                     if (inFolderPanel && source instanceof NativeTile tile) {
                         for (View renderer : renderers) tile.applyFolderStroke(renderer, folderStrokeEnabled);
                         tile.applyFolderStroke(compactSurface, folderStrokeEnabled);
@@ -3002,12 +3969,13 @@ final class TileGrid extends ViewGroup {
                 }
                 @Override protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
                     if (child == compactSurface) return false;
-                    if (!inFolderPanel || child != nativeView || compactSurface == null || compactSurface.getWidth() == 0
-                            || whiteDetailFade <= 0) {
+                    if (!inFolderPanel || child != nativeView || compactSurface == null || compactSurface.getWidth() == 0) {
                         return super.drawChild(canvas, child, drawingTime);
                     }
-                    if (whiteDetailFade >= 1) return false;
-                    int layer = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(255 * (1 - whiteDetailFade)));
+                    float white = whiteStateAmount * whiteDetailFade;
+                    if (white <= 0f) return super.drawChild(canvas, child, drawingTime);
+                    if (white >= 1f) return false;
+                    int layer = canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(255 * (1 - white)));
                     boolean drawn = super.drawChild(canvas, child, drawingTime);
                     canvas.restoreToCount(layer);
                     return drawn;
@@ -3057,17 +4025,20 @@ final class TileGrid extends ViewGroup {
             verticalContent.addView(removeHandle, new FrameLayout.LayoutParams(-1, -1));
             setFocusable(true);
             setOnClickListener(v -> {
-                if (isDeviceLocked.getAsBoolean()) {
-                    if (!source.nativeTouchOnKeyguard()) requestUnlock.run();
+                if (keyguardBlocks(source)) {
+                    requestUnlock.run();
+                } else if (isDeviceLocked.getAsBoolean() && source.nativeTouchOnKeyguard()) {
+                    // Native-touch widgets (brightness) handle the lock screen themselves.
                 } else if (!editing && state != null && state.state() != 0) {
                     source.click(nativeView != null && source instanceof NativeTile ? nativeView : v);
                 }
             });
             setOnLongClickListener(v -> {
-                if (isDeviceLocked.getAsBoolean()) {
-                    if (!source.nativeTouchOnKeyguard()) requestUnlock.run();
+                if (keyguardBlocks(source)) {
+                    requestUnlock.run();
                     return true;
                 }
+                if (isDeviceLocked.getAsBoolean() && source.nativeTouchOnKeyguard()) return true;
                 if (editing || state == null || !state.longClick()) return false;
                 source.longClick(nativeView != null && source instanceof NativeTile ? nativeView : v);
                 return true;
@@ -3100,6 +4071,7 @@ final class TileGrid extends ViewGroup {
             updateAccessibility();
             material.invalidate();
             caption.invalidate();
+            scheduleTileCorners();
         }
 
         void updateTileName() {
@@ -3145,9 +4117,12 @@ final class TileGrid extends ViewGroup {
         }
 
         void releaseNativeView() {
+            removeCallbacks(refreshTileCorners);
             if (detailMaterial != null) detailMaterial.cancel();
             detailMaterial = null;
             whiteDetailFade = 1;
+            cancelWhiteStateMotion();
+            whiteStateAmount = 0f;
             releaseWhiteMaterial();
             endActiveMorph();
             for (int i = 0; i < renderers.length; i++) releaseRenderer(i);
@@ -3312,7 +4287,7 @@ final class TileGrid extends ViewGroup {
         }
 
         void updateAccessibility() {
-            boolean restricted = locked && !source.nativeTouchOnKeyguard();
+            boolean restricted = locked && !lockScreenActions && !source.nativeTouchOnKeyguard();
             boolean wrapped = !editing && !restricted && usesNativeTouch();
             setImportantForAccessibility(wrapped ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_YES);
             pageContent.setImportantForAccessibility(restricted ? IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -3322,7 +4297,7 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
-            return isDeviceLocked.getAsBoolean() && !source.nativeTouchOnKeyguard()
+            return keyguardBlocks(source)
                     || !usesNativeTouch() || super.onInterceptTouchEvent(event);
         }
 
@@ -3331,15 +4306,16 @@ final class TileGrid extends ViewGroup {
             observing = true;
             source.start(next -> {
                 if (!observing) return;
+                boolean hadState = state != null;
                 state = next;
                 View previousSurface = compactSurface;
-                syncWhiteMaterial();
-                if (compactSurface != null && compactSurface == previousSurface) source.updateView(compactSurface);
+                boolean active = wantsWhiteMaterial();
+                syncWhiteMaterial(hadState);
+                if (active && compactSurface != null && compactSurface == previousSurface) source.updateView(compactSurface);
                 for (View renderer : renderers) {
                     if (renderer != null) source.updateView(renderer);
                 }
-                if (renderedSpan == TileLayout.Span.WIDE
-                        && appearance.radiusFraction(TileLayout.Span.WIDE) >= 0) requestLayout();
+                scheduleTileCorners();
                 setContentDescription(next.label());
                 updateTileName();
                 setStateDescription(next.status());
@@ -3383,6 +4359,10 @@ final class TileGrid extends ViewGroup {
             }
         }
 
+        /**
+         * The carried tile's scale: the stock editor's values (press 0.92, lift 1.1) on the plain 140 ms scale
+         * used before. The stock drag spring made folder members flicker when taken out (2026-12-09).
+         */
         void animateDragScale(float scale) {
             pageContent.animate().scaleX(scale).scaleY(scale).setDuration(140).start();
         }
@@ -3416,11 +4396,27 @@ final class TileGrid extends ViewGroup {
 
         @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
             super.onLayout(changed, left, top, right, bottom);
+            applyTileCorners();
+            if (changed) scheduleTileCorners();
+        }
+
+        private void scheduleTileCorners() {
+            if (!(source instanceof NativeTile) || renderedSpan != TileLayout.Span.WIDE
+                    && renderedSpan != TileLayout.Span.LARGE) return;
+            removeCallbacks(refreshTileCorners);
+            postOnAnimation(refreshTileCorners);
+        }
+
+        private void applyTileCorners() {
             float widthProgress = clampedProgress((getWidth() - unit) / (float) pitch());
             int bodyHeight = material.getHeight();
+            if (getWidth() <= 0 || bodyHeight <= 0) return;
             float heightProgress = clampedProgress((bodyHeight - unit) / (float) pitch());
             float corner = Math.min(getWidth(), bodyHeight)
                     * (.5f - .28f * Math.min(widthProgress, heightProgress));
+            // The tile's own outline at its size: a circle at 1x1, a capsule when wide or tall, and the stock square
+            // corner at 2x2. It moves with the finger while resizing.
+            final float shapeCorner = corner;
             TileLayout.Span current = this == gesture && resizing ? snap : renderedSpan;
             float requested = configuredRadius(current, getWidth(), bodyHeight);
             float configuredWideRadius = configuredRadius(TileLayout.Span.WIDE, getWidth(), bodyHeight);
@@ -3433,12 +4429,21 @@ final class TileGrid extends ViewGroup {
                     float radius = configuredRadius(span, getWidth(), bodyHeight);
                     float wideFraction = span.equals(TileLayout.Span.WIDE) ? appearance.radiusFraction(span) : -1;
                     float applied = tile.cornerRadius(renderer, radius, corner, span.equals(TileLayout.Span.LARGE),
-                            wideFraction);
+                            wideFraction, span.equals(TileLayout.Span.WIDE) && !tile.isThreeStageRinger());
                     if (renderer == nativeView) corner = applied;
                 }
                 applyCompactIconScale(rendererContent[0], renderers[0]);
+                // The radius a stock renderer reports can be its 1x1 circle one: the grip then sat inside a 2x2
+                // tile and, while the tile grew, reached the corner only late (리노, 12-10). Never place it further
+                // in than the tile's own outline.
+                if (corner > shapeCorner + .5f) {
+                    logGripCorner(current, corner, shapeCorner);
+                    corner = shapeCorner;
+                }
             } else if (source instanceof NativeWidgets.Media media && nativeView != null) {
                 corner = media.cornerRadius(nativeView, requested, corner);
+            } else if (source instanceof NativeWidgets.SliderCard card && nativeView != null) {
+                card.setRadius(nativeView, requested, false);
             } else if (source instanceof NativeWidgets.Slider slider && nativeView != null) {
                 float fraction = appearance.radiusFraction(current);
                 slider.setRadius(nativeView, requested, current.equals(TileLayout.Span.TALL)
@@ -3454,8 +4459,145 @@ final class TileGrid extends ViewGroup {
             grip.followCorner(Math.max(dp(2), corner));
         }
 
+        /** LSPosed log, once per tile size, when the stock radius would have put the resize grip inside the tile. */
+        private void logGripCorner(TileLayout.Span span, float reported, float shape) {
+            if (!editing || !gripCornerLogged.add(String.valueOf(span))) return;
+            ControlCentreModule.moduleLog(android.util.Log.INFO, ControlCentreModule.TAG, "Resize grip: " + span
+                    + " stock radius " + Math.round(reported) + " px is past the tile outline (" + Math.round(shape)
+                    + " px); grip follows the outline", null);
+        }
+
+        /** SystemUI's own tile press (PressFeedbackHelper.QsTilePressFeedback) on this tile's surface. */
+        private View.OnTouchListener press;
+        private int pressWidth, pressHeight;
+        private boolean pressDown;
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            spotLight(event);
+            if (action == MotionEvent.ACTION_DOWN) {
+                // Folder members keep no press scale, as before: it fought the lift when a member was taken out.
+                // No press scale on stock plug-in cards (My Devices): the stock press is a view animation kept after
+                // it ends (fillAfter), and with it the card was clipped to its cell and its right side went square.
+                pressDown = !editing && !inFolderPanel && openFolder == null && !keyguardBlocks(source)
+                        && !(source instanceof NativePluginTile);
+                if (pressDown) pressFeedback(true);
+            } else if (pressDown && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                pressDown = false;
+                pressFeedback(false);
+            }
+            return super.dispatchTouchEvent(event);
+        }
+
+        void cancelPress() {
+            if (!pressDown) return;
+            pressDown = false;
+            pressFeedback(false);
+        }
+
+        private boolean spotLightOn;
+        private static java.lang.reflect.Method spotLightTouch;
+        private static boolean spotLightTried;
+
+        /**
+         * The stock light under the finger (SharedSpotLightEffect). The stock tile view only draws it: its parent in
+         * the stock grid, DeformationFrameLayout, hands it every touch through SharedSpotLightEffect.onTouchEvent.
+         * Our grid is that parent here, so it does the same with the event in the tile view's own coordinates
+         * (리노 12-09: no light on our tiles; log: support true, OplusQSResizeableTileViewOneXOne).
+         */
+        private void spotLight(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                spotLightOn = !editing && nativeView != null && !keyguardBlocks(source)
+                        && !(source instanceof NativePluginTile);
+            }
+            if (!spotLightOn) return;
+            if (!spotLightTried) {
+                spotLightTried = true;
+                try {
+                    spotLightTouch = stockClasses.loadClass("com.oplus.systemui.qs.base.spotlight.SharedSpotLightEffect")
+                            .getMethod("onTouchEvent", View.class, MotionEvent.class);
+                    moduleLog(android.util.Log.INFO, "Tile spotlight: forwarding touches to SharedSpotLightEffect");
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                    moduleLog(android.util.Log.WARN, "Tile spotlight: SharedSpotLightEffect unavailable", unavailable);
+                }
+            }
+            if (spotLightTouch == null) {
+                spotLightOn = false;
+                return;
+            }
+            View target = nativeView;
+            MotionEvent local = MotionEvent.obtain(event);
+            try {
+                if (!toLocal(target, local)) return;
+                spotLightTouch.invoke(null, target, local);
+            } catch (ReflectiveOperationException | RuntimeException failed) {
+                spotLightOn = false;
+                spotLightTouch = null;
+                moduleLog(android.util.Log.WARN, "Tile spotlight: touch forwarding failed, turned off", failed);
+            } finally {
+                local.recycle();
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) spotLightOn = false;
+            }
+        }
+
+        /** Maps {@code event} from this tile's coordinates into {@code target}'s, through every view in between. */
+        private boolean toLocal(View target, MotionEvent event) {
+            java.util.ArrayList<View> chain = new java.util.ArrayList<>();
+            View view = target;
+            while (view != this) {
+                chain.add(0, view);
+                if (!(view.getParent() instanceof View parent)) return false;
+                view = parent;
+            }
+            android.graphics.Matrix inverse = new android.graphics.Matrix();
+            View parent = this;
+            for (View child : chain) {
+                event.offsetLocation(parent.getScrollX() - child.getLeft(), parent.getScrollY() - child.getTop());
+                if (!child.getMatrix().isIdentity() && child.getMatrix().invert(inverse)) event.transform(inverse);
+                parent = child;
+            }
+            return true;
+        }
+
+
+        private void pressFeedback(boolean down) {
+            View target = material;
+            if (press == null || pressWidth != target.getWidth() || pressHeight != target.getHeight()) {
+                if (!down) {
+                    target.animate().scaleX(1).scaleY(1).setDuration(340).setInterpolator(PRESS_CURVE).start();
+                    return;
+                }
+                press = stockPress(target);
+                pressWidth = target.getWidth();
+                pressHeight = target.getHeight();
+            }
+            if (press != null) {
+                MotionEvent event = MotionEvent.obtain(0, 0, down ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP, 0, 0, 0);
+                try {
+                    press.onTouch(target, event);
+                    if (!down) {
+                        // The stock press leaves its finished animation on the view (fillAfter); take it off once
+                        // the tile is back at full size so nothing keeps drawing through it.
+                        target.postDelayed(() -> { if (!pressDown) target.clearAnimation(); }, 450);
+                    }
+                    return;
+                } catch (RuntimeException failed) {
+                    press = null;
+                    moduleLog(android.util.Log.WARN, "Tile press: stock feedback failed, using the fallback", failed);
+                } finally {
+                    event.recycle();
+                }
+            }
+            // The stock values when the stock helper is missing: 0.92 in 200 ms, back in 340 ms.
+            target.setPivotX(target.getWidth() / 2f);
+            target.setPivotY(target.getHeight() / 2f);
+            float scale = down ? .92f : 1f;
+            target.animate().scaleX(scale).scaleY(scale).setDuration(down ? 200 : 340).setInterpolator(PRESS_CURVE).start();
+        }
+
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (!isDeviceLocked.getAsBoolean() && !editing && state != null && state.secondary()
+            if (!keyguardBlocks(source) && !editing && state != null && state.secondary()
                     && cell.span().equals(TileLayout.Span.WIDE)
                     && event.getActionMasked() == MotionEvent.ACTION_UP
                     && event.getX() >= getWidth() * .52f && isPressed()) {
@@ -3567,14 +4709,49 @@ final class TileGrid extends ViewGroup {
         }
 
         private void syncWhiteMaterial() {
-            if (!wantsWhiteMaterial()) {
-                releaseWhiteMaterial();
-            } else if (compactSurface == null && source instanceof NativeTile tile) {
+            syncWhiteMaterial(false);
+        }
+
+        private void syncWhiteMaterial(boolean animate) {
+            boolean white = wantsWhiteMaterial();
+            if (white && compactSurface == null && source instanceof NativeTile tile) {
                 compactSurface = tile.createCompactSurface();
                 if (compactSurface != null) {
                     material.addView(compactSurface, 0, new FrameLayout.LayoutParams(-1, -1));
                 }
             }
+            float target = white && compactSurface != null ? 1f : 0f;
+            if (whiteStateMotion != null && whiteStateTarget == target) return;
+            cancelWhiteStateMotion();
+            whiteStateTarget = target;
+            if (!animate || whiteStateAmount == target || compactSurface == null) {
+                whiteStateAmount = target;
+                if (target == 0f) releaseWhiteMaterial();
+                return;
+            }
+            ValueAnimator motion = ValueAnimator.ofFloat(whiteStateAmount, target);
+            whiteStateMotion = motion;
+            motion.setDuration(190);
+            motion.setInterpolator(new DecelerateInterpolator());
+            motion.addUpdateListener(animation -> {
+                whiteStateAmount = (float) animation.getAnimatedValue();
+                material.invalidate();
+                caption.invalidate();
+            });
+            motion.addListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (whiteStateMotion != animation) return;
+                    whiteStateMotion = null;
+                    if (target == 0f) releaseWhiteMaterial();
+                }
+            });
+            motion.start();
+        }
+
+        private void cancelWhiteStateMotion() {
+            ValueAnimator motion = whiteStateMotion;
+            whiteStateMotion = null;
+            if (motion != null) motion.cancel();
         }
 
         private void releaseWhiteMaterial() {
@@ -3585,10 +4762,11 @@ final class TileGrid extends ViewGroup {
         }
 
         private float whiteWideAmount() {
-            if (compactSurface == null || compactSurface.getWidth() == 0 || !wantsWhiteMaterial()) return 0;
-            if (inFolderPanel) return folderWideProgress * whiteDetailFade;
-            if (blending) return clampedProgress(widthBlend * 12) * (1 - heightBlend) * whiteDetailFade;
-            return TileLayout.Span.WIDE.equals(renderedSpan) ? whiteDetailFade : 0;
+            if (compactSurface == null || compactSurface.getWidth() == 0) return 0;
+            float white = whiteStateAmount * whiteDetailFade;
+            if (inFolderPanel) return folderWideProgress * white;
+            if (blending) return clampedProgress(widthBlend * 12) * (1 - heightBlend) * white;
+            return TileLayout.Span.WIDE.equals(renderedSpan) ? white : 0;
         }
 
         private void animateDetailMaterial(boolean opening) {
@@ -3650,20 +4828,70 @@ final class TileGrid extends ViewGroup {
             float visible = (1 - (1 - tall) * (1 - wide)) * alphaMultiplier;
             if (visible < .005f) return;
             float white = inFolderPanel && compactSurface != null && compactSurface.getWidth() > 0
-                    ? whiteDetailFade : whiteWideAmount();
+                    ? whiteStateAmount * whiteDetailFade : whiteWideAmount();
             float start = Math.min(dp(65 - 7 * white), w * (.46f - .03f * white));
             float left = start + (dp(14) - start) * tall;
             float middle = h / 2 - dp(3);
             float baseline = middle + (h - dp(34) - middle) * tall;
             float maxWidth = w - left - dp(12);
             int alpha = Math.round(255 * visible) << 24;
-            int channel = Math.round(245 * (1 - white));
+            int labelColor = Math.round(245 * (1 - white)) * 0x010101;
+            int statusColor = androidx.core.graphics.ColorUtils.blendARGB(0xffe9edf2, 0xff686d76, white) & 0x00ffffff;
+            CharSequence status = state.status();
+            if (inFolderPanel && tall < .005f) {
+                drawFolderCaptions(canvas, w, h, left, maxWidth, alpha, status, visible, labelColor, statusColor);
+                return;
+            }
             drawText(canvas, state.label(), left, baseline, maxWidth, sp(14),
-                    alpha | channel * 0x010101, LABEL_FONT);
-            int statusColor = androidx.core.graphics.ColorUtils.blendARGB(0xffe9edf2, 0xff686d76, white);
-            drawText(canvas, state.status(), left, baseline + dp(17), maxWidth, sp(12),
-                    (Math.round(255 * visible * .8f) << 24) | (statusColor & 0x00ffffff),
+                    alpha | labelColor, LABEL_FONT);
+            drawText(canvas, status, left, baseline + dp(17), maxWidth, sp(12),
+                    (Math.round(255 * visible * .8f) << 24) | statusColor,
                     Typeface.DEFAULT);
+        }
+
+        /**
+         * Wide folder tiles are narrow: the name takes up to two lines (see {@link FolderLabelWrap})
+         * and the name plus status block is centred vertically on what is actually shown.
+         */
+        private void drawFolderCaptions(Canvas canvas, float w, float h, float left, float maxWidth,
+                                        int alpha, CharSequence status, float visible,
+                                        int labelColor, int statusColor) {
+            String[] lines = folderLabelLines(state.label(), maxWidth);
+            text.setTextSize(sp(14));
+            text.setTypeface(LABEL_FONT);
+            Paint.FontMetrics label = text.getFontMetrics();
+            float step = text.getFontSpacing();
+            float extra = lines.length > 1 ? step : 0;
+            boolean hasStatus = !TextUtils.isEmpty(status);
+            float bottom;
+            if (hasStatus) {
+                text.setTextSize(sp(12));
+                text.setTypeface(Typeface.DEFAULT);
+                bottom = (lines.length > 0 ? extra + dp(17) : 0) + text.getFontMetrics().descent;
+            } else {
+                bottom = extra + label.descent;
+            }
+            float top = lines.length > 0 ? label.ascent : text.getFontMetrics().ascent;
+            float first = h / 2 - (top + bottom) / 2;
+            for (int i = 0; i < lines.length; i++) {
+                drawText(canvas, lines[i], left, first + step * i, maxWidth, sp(14),
+                        alpha | labelColor, LABEL_FONT);
+            }
+            drawText(canvas, status, left, lines.length > 0 ? first + extra + dp(17) : first, maxWidth, sp(12),
+                    (Math.round(255 * visible * .8f) << 24) | statusColor,
+                    Typeface.DEFAULT);
+        }
+
+        private String[] folderLabelLines(CharSequence label, float maxWidth) {
+            String name = label == null ? "" : label.toString();
+            int width = (int) maxWidth;
+            if (folderLabel != null && folderLabelWidth == width && name.equals(folderLabelText)) return folderLabel;
+            text.setTextSize(sp(14));
+            text.setTypeface(LABEL_FONT);
+            folderLabel = FolderLabelWrap.lines(name, width, text::measureText);
+            folderLabelText = name;
+            folderLabelWidth = width;
+            return folderLabel;
         }
 
         private void drawIcon(Canvas canvas, float w, float h, boolean compact, boolean active) {
@@ -3702,6 +4930,15 @@ final class TileGrid extends ViewGroup {
 
         private void drawRemoveHandle(Canvas canvas) {
             if (!source.removable()) return;
+            android.graphics.drawable.Drawable stock = stockRemoveIcon();
+            if (stock != null) {
+                // SystemUI's own editor "−" (oplus_ic_qs_customizer_remove at qs_edit_tile_add_remove_icon_size),
+                // centred where the touch target is.
+                int half = removeIconSize / 2;
+                stock.setBounds(dp(10) - half, dp(10) - half, dp(10) - half + removeIconSize, dp(10) - half + removeIconSize);
+                stock.draw(canvas);
+                return;
+            }
             paint.setColor(0xffe6edf9);
             canvas.drawCircle(dp(10), dp(10), dp(9), paint);
             paint.setColor(0xff304258);

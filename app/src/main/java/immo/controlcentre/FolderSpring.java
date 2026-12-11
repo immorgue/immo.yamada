@@ -2,6 +2,7 @@ package immo.controlcentre;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.util.Log;
 import android.view.animation.OvershootInterpolator;
@@ -37,18 +38,84 @@ final class FolderSpring {
     private final Api api;
     private final Consumer<Float> frame;
     private final Runnable settled;
+    private final float bounce, response;
     private Object animation;
     private ValueAnimator fallback;
     private float value;
 
     FolderSpring(Api api, Consumer<Float> frame, Runnable settled) {
+        this(api, .24f, .36f, frame, settled);
+    }
+
+    /** A spring with the stock bounce and response of one of SystemUI's named QS springs. */
+    FolderSpring(Api api, StockMotion.Spring stock, Consumer<Float> frame, Runnable settled) {
+        this(api, stock.bounce(), stock.response(), frame, settled);
+    }
+
+    private FolderSpring(Api api, float bounce, float response, Consumer<Float> frame, Runnable settled) {
         this.api = api;
+        this.bounce = bounce;
+        this.response = response;
         this.frame = frame;
         this.settled = settled;
     }
 
+    float value() { return value; }
+
+    boolean isRunning() { return animation != null || fallback != null && fallback.isRunning(); }
+
+    /** Sets the value at once, without motion (a stopped spring starts again from here). */
+    void jumpTo(float target) {
+        cancel();
+        render(target);
+    }
+
+    /** Ends the motion at its target now, reporting it settled. */
+    void end(float target) {
+        cancel();
+        render(target);
+        settled.run();
+    }
+
+    /**
+     * The stock detail transition (DetailAnimationManager): a timed motion on its own position curve, used to
+     * open and close a folder the way a stock tile's detail page opens and closes.
+     */
+    void animateDetail(float target, StockMotion.Detail detail) {
+        if (detail == null) {
+            animateTo(target);
+            return;
+        }
+        boolean opening = target > value;
+        cancel();
+        float from = value;
+        fallback = ValueAnimator.ofFloat(0, 1);
+        long full = opening ? detail.enterMs() : detail.exitMs();
+        // A motion that starts part of the way (a folder closed while it opens) takes the rest of the time.
+        fallback.setDuration(Math.max(120, Math.round(full * Math.min(1f, Math.abs(target - from)))));
+        TimeInterpolator curve = opening ? detail.enter() : detail.exit();
+        fallback.addUpdateListener(animator -> render(from + (target - from)
+                * curve.getInterpolation(animator.getAnimatedFraction())));
+        fallback.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animator) {
+                if (fallback != animator) return;
+                fallback = null;
+                render(target);
+                settled.run();
+            }
+        });
+        fallback.start();
+    }
+
     void animateTo(float target) {
         if (api != null) {
+            // A timed stock-detail motion (animateDetail) may still be running, as when a member is dragged out
+            // right after the folder opened. Left running, it kept drawing its own frames against the spring's,
+            // and the folder and the dragged tile flickered between the two positions (리노's video). Take over
+            // from where it is now.
+            ValueAnimator timed = fallback;
+            fallback = null;
+            if (timed != null) timed.cancel();
             try {
                 if (animation == null) startNative();
                 api.animate().invoke(animation, target);
@@ -78,8 +145,8 @@ final class FolderSpring {
 
     private void startNative() throws ReflectiveOperationException {
         Object force = api.force().newInstance();
-        api.bounce().invoke(force, .24f);
-        api.response().invoke(force, .36f);
+        api.bounce().invoke(force, bounce);
+        api.response().invoke(force, response);
         Object next = api.animation().newInstance(api.holder().newInstance());
         api.threshold().invoke(next, .002f);
         api.spring().invoke(next, force);
