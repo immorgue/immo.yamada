@@ -472,7 +472,7 @@ open class CustomizerActivity : WidgetActivity() {
                 Page.HOME, Page.WIDGETS -> Unit
                 Page.GRID -> {
                     var cascade by rememberSaveable { mutableIntStateOf(PanelSettings.configuredCascade(this@CustomizerActivity)) }
-                    var wideFolders by rememberSaveable { mutableStateOf(PanelSettings.configuredWideFolders(this@CustomizerActivity)) }
+                    var folderTileSize by rememberSaveable { mutableStateOf(PanelSettings.configuredFolderTileSize(this@CustomizerActivity)) }
                     var whiteWideTiles by rememberSaveable { mutableStateOf(PanelSettings.configuredWhiteWideTiles(this@CustomizerActivity)) }
                     var lockScreenActions by rememberSaveable { mutableStateOf(PanelSettings.configuredLockScreenActions(this@CustomizerActivity)) }
                     var pageRail by rememberSaveable { mutableStateOf(PanelSettings.configuredPageRail(this@CustomizerActivity)) }
@@ -488,13 +488,23 @@ open class CustomizerActivity : WidgetActivity() {
                             stringResource(R.string.grid_appearance_help), icon = SettingsIcon.APPEARANCE,
                             modifier = anchor(Page.GRID_APPEARANCE), onClick = { openPage(Page.GRID_APPEARANCE) })
                         SettingsDivider(colors)
-                        SettingsToggle(stringResource(R.string.grid_wide_folders),
-                            stringResource(R.string.grid_wide_folders_help), wideFolders) { checked ->
-                            wideFolders = checked
-                            saveSetting({ PanelSettings.setWideFolders(applicationContext, checked) }) {
-                                if (wideFolders == checked) wideFolders = PanelSettings.configuredWideFolders(applicationContext)
-                            }
-                        }
+                        SettingsRow(
+                            colors,
+                            stringResource(R.string.grid_folder_tile_size),
+                            stringResource(R.string.grid_folder_tile_size_help),
+                            value = stringResource(folderTileSizeLabel(folderTileSize)),
+                            onClick = {
+                                // Tapping cycles through the sizes, like the rail marks.
+                                val sizes = PanelSettings.FOLDER_TILE_SIZES
+                                val next = sizes[(sizes.indexOf(folderTileSize) + 1) % sizes.size]
+                                folderTileSize = next
+                                saveSetting({ PanelSettings.setFolderTileSize(applicationContext, next) }) {
+                                    if (folderTileSize == next) {
+                                        folderTileSize = PanelSettings.configuredFolderTileSize(applicationContext)
+                                    }
+                                }
+                            },
+                        )
                         SettingsDivider(colors)
                         SettingsToggle(stringResource(R.string.grid_white_wide_tiles),
                             stringResource(R.string.grid_white_wide_tiles_help), whiteWideTiles) { checked ->
@@ -893,4 +903,11 @@ private fun railIconLabel(icon: String): Int = when (icon) {
     "star" -> R.string.grid_page_rail_icon_star
     "home" -> R.string.grid_page_rail_icon_home
     else -> R.string.grid_page_rail_icon_dot
+}
+
+private fun folderTileSizeLabel(size: String): Int = when (size) {
+    "2x1" -> R.string.grid_folder_tile_size_2x1
+    "2x2" -> R.string.grid_folder_tile_size_2x2
+    "4x1" -> R.string.grid_folder_tile_size_4x1
+    else -> R.string.grid_folder_tile_size_1x1
 }

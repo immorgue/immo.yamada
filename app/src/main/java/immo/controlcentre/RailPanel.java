@@ -179,10 +179,10 @@ final class RailPanel extends FrameLayout {
         return null;
     }
 
-    void sync(PanelSettings.Appearance appearance, boolean wideFolders, boolean whiteWideTiles, boolean tileNames,
+    void sync(PanelSettings.Appearance appearance, TileLayout.Span folderSpan, boolean whiteWideTiles, boolean tileNames,
               boolean locked, boolean lockScreenActions, boolean editing, boolean listening, TileLayout profile) {
         grid.setAppearance(appearance);
-        grid.setWideFolders(wideFolders);
+        grid.setFolderSpan(folderSpan);
         grid.setWhiteWideTiles(whiteWideTiles);
         grid.setTileNames(tileNames);
         grid.setLockScreenActions(lockScreenActions);

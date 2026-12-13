@@ -39,6 +39,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -126,6 +127,7 @@ final class TileGrid extends ViewGroup {
     private ResizeSpring spring;
     private List<TileSource> installedSources = List.of();
     private final Map<String, List<String>> folders;
+    private final Map<String, TileLayout.Span> folderMemberSizes;
     private TileView folderHover;
     private boolean folderDropArmed;
     private TileView folderFlight;
@@ -195,7 +197,7 @@ final class TileGrid extends ViewGroup {
         }
     }
     private FolderPanel openFolder;
-    private boolean wideFolders;
+    private TileLayout.Span folderSpan = TileLayout.Span.SMALL;
     private boolean whiteWideTiles;
     private boolean folderStrokeEnabled = true;
     private final ContentObserver folderStrokeObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
@@ -234,10 +236,10 @@ final class TileGrid extends ViewGroup {
         }
     }
 
-    void setWideFolders(boolean enabled) {
-        if (wideFolders == enabled) return;
+    void setFolderSpan(TileLayout.Span span) {
+        if (folderSpan.equals(span)) return;
         closeFolder();
-        wideFolders = enabled;
+        folderSpan = span;
     }
 
     boolean hasFolderTouch(MotionEvent event) {
@@ -256,6 +258,7 @@ final class TileGrid extends ViewGroup {
         folderSpring = FolderSpring.Api.resolve(stockLoader);
         stockClasses = stockLoader;
         folders = preferences.folders();
+        folderMemberSizes = preferences.folderMemberSizes();
         this.remove = remove;
         this.isDeviceLocked = isDeviceLocked;
         this.requestUnlock = requestUnlock;
@@ -1205,7 +1208,7 @@ final class TileGrid extends ViewGroup {
     }
 
     private TileView folderTarget(TileView dragged, float dx, float dy) {
-        if (!(dragged.source instanceof NativeTile) || !dragged.cell.span().equals(TileLayout.Span.SMALL)) return null;
+        if (!(dragged.source instanceof NativeTile)) return null;
         float x = dragStart.centerX() + dx, y = dragStart.centerY() + dy;
         float fingerX = downX + dx, fingerY = downY + dy;
         if (folderHover != null && folderHover.source instanceof FolderSource
@@ -1219,8 +1222,7 @@ final class TileGrid extends ViewGroup {
             if (view == dragged) continue;
             if (view.source instanceof FolderSource && folderMembers(view.source.id()).size() < FOLDER_CAPACITY
                     && containsFolderPoint(view, x, y, 0)) return view;
-            if (view.source instanceof NativeTile && view.cell.span().equals(TileLayout.Span.SMALL)
-                    && containsFolderPoint(view, x, y, unit * .18f)) return view;
+            if (view.source instanceof NativeTile && containsFolderPoint(view, x, y, unit * .18f)) return view;
         }
         return null;
     }
@@ -1430,14 +1432,17 @@ final class TileGrid extends ViewGroup {
 
     private final class FolderPanel extends FrameLayout {
         private final TileView folder;
-        private final TileLayout.Span memberSpan;
-        private final int memberHeight, cellWidth, columnLimit;
+        // Unit tile edge: a tile of c columns and r rows is (c * side + (c - 1) * GAP) wide, likewise tall.
+        private final int side;
+        // immo draws no stock names under folder members, so no row needs room for one.
+        private final int labelSpace = 0;
         private ValueAnimator sizeAnimation;
         private final Map<FrameLayout, Rect> previousCells = new LinkedHashMap<>();
         private float animatedWidth, animatedHeight;
         private final List<TileView> members;
         private final List<FrameLayout> cells = new ArrayList<>();
         private final LinearLayout contents;
+        private PackedGrid grid;
         private final FrameLayout card;
         private final FrameLayout backdrop;
         private final FolderPreview preview;
@@ -1448,6 +1453,10 @@ final class TileGrid extends ViewGroup {
         private final RectF thumbnail = new RectF();
         private final Paint scrim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int[] location = new int[2];
+        private final Map<TileView, ResizeGrip> memberGrips = new HashMap<>();
+        private TileView resizeTarget;
+        private int resizeStartCols, resizeStartRows;
+        private float resizeRoomRight;
         private final int[] origin = new int[2];
         private final float anchorAlpha;
         private final int anchorAccessibility;
@@ -1467,7 +1476,6 @@ final class TileGrid extends ViewGroup {
         FolderPanel(TileView folder, List<TileView> members) {
             super(TileGrid.this.getContext());
             this.folder = folder;
-            memberSpan = wideFolders ? TileLayout.Span.WIDE : TileLayout.Span.SMALL;
             this.members = new ArrayList<>(members);
             anchorAlpha = folder.verticalContent.getAlpha();
             anchorAccessibility = folder.getImportantForAccessibility();
@@ -1511,19 +1519,15 @@ final class TileGrid extends ViewGroup {
             contents.setClipChildren(false);
             contents.setClipToPadding(false);
 
-            columnLimit = wideFolders ? 2 : 4;
-            int columns = Math.min(columnLimit, members.size());
-            int width = Math.max(dp(36), (folderHost.getWidth() - dp(64)) / columns - dp(10));
-            int side = Math.min(dp(70), wideFolders ? (width - dp(8)) / 2 : width);
-            memberHeight = side;
-            cellWidth = wideFolders ? side * 2 + dp(8) : side;
-            LinearLayout row = null;
+            // Tiles of different sizes are packed into a four-column grid: the widest packed row sets the tile edge.
+            int maxUnits = 1;
+            int[][] packed = packUnits();
+            for (int i = 0; i < packed[0].length; i++) {
+                maxUnits = Math.max(maxUnits, packed[0][i] + spanOf(this.members.get(i)).columns());
+            }
+            int width = Math.max(dp(36), (folderHost.getWidth() - dp(64)) / maxUnits - dp(10));
+            side = Math.min(dp(70), width);
             for (int i = 0; i < members.size(); i++) {
-                if (i % columns == 0) {
-                    row = new LinearLayout(getContext());
-                    row.setClipChildren(false);
-                    contents.addView(row);
-                }
                 TileView member = members.get(i);
                 TileGrid.this.removeView(member);
                 // A renderer detached from its drawing surface must get fresh material layers.
@@ -1534,36 +1538,195 @@ final class TileGrid extends ViewGroup {
                 member.updateTileName();
                 member.grip.setVisibility(INVISIBLE);
                 member.removeHandle.setVisibility(GONE);
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(cellWidth, side);
-                params.setMargins(dp(5), dp(5), dp(5), dp(5));
                 FrameLayout cell = new FrameLayout(getContext());
                 cell.setClipChildren(false);
                 cells.add(cell);
-                row.addView(cell, params);
                 cell.addView(member, new FrameLayout.LayoutParams(-1, -1));
                 if (editing) addEditorHandle(cell, member);
             }
+            rebuildRows();
             card.addView(contents, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-            addView(card, new FrameLayout.LayoutParams(columns * (cellWidth + dp(10)) + dp(36),
-                    ((members.size() + columns - 1) / columns) * (side + dp(10)) + dp(36), Gravity.CENTER));
+            int[] size = cardSize();
+            addView(card, new FrameLayout.LayoutParams(size[0], size[1], Gravity.CENTER));
             card.setAlpha(0);
         }
 
+        private TileLayout.Span spanOf(TileView member) {
+            TileLayout.Span saved = folderMemberSizes.get(member.source.id());
+            return saved != null && TileLayout.FOLDER_SIZES.contains(saved) ? saved : folderSpan;
+        }
+
+        private int tileWidth(TileLayout.Span span) { return span.columns() * side + (span.columns() - 1) * dp(10); }
+
+        private int tileHeight(TileLayout.Span span) { return span.rows() * side + (span.rows() - 1) * dp(10); }
+
+        /** Room under a compact member for its stock tile name; larger tiles draw it inside. */
+        private int nameSpace(TileLayout.Span span) { return span.equals(TileLayout.Span.SMALL) && tileNames ? labelSpace : 0; }
+
+        private int cellHeight(TileView member) {
+            TileLayout.Span span = spanOf(member);
+            return tileHeight(span) + nameSpace(span);
+        }
+
+        /**
+         * Members are packed into a four-column grid in their saved order: each one takes the first free spot,
+         * scanning row by row, where its columns and rows fit. A tall tile therefore keeps small tiles stacked
+         * beside it (a 2x2 with two 2x1 on its right), and a later small tile fills a hole an earlier row left.
+         * Returns the column and the row of every member, in grid units.
+         */
+        private int[][] packUnits() {
+            int count = members.size();
+            int[] col = new int[count], row = new int[count];
+            List<boolean[]> taken = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                TileLayout.Span span = spanOf(members.get(i));
+                int columns = Math.min(span.columns(), TileLayout.COLUMNS), rows = span.rows();
+                placed:
+                for (int r = 0; ; r++) {
+                    while (taken.size() < r + rows) taken.add(new boolean[TileLayout.COLUMNS]);
+                    for (int c = 0; c + columns <= TileLayout.COLUMNS; c++) {
+                        boolean free = true;
+                        for (int dr = 0; dr < rows && free; dr++) {
+                            for (int dc = 0; dc < columns; dc++) {
+                                if (taken.get(r + dr)[c + dc]) {
+                                    free = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!free) continue;
+                        for (int dr = 0; dr < rows; dr++) {
+                            for (int dc = 0; dc < columns; dc++) taken.get(r + dr)[c + dc] = true;
+                        }
+                        col[i] = c;
+                        row[i] = r;
+                        break placed;
+                    }
+                }
+            }
+            return new int[][]{col, row};
+        }
+
+        /** Top edge of every packed row, plus the total height as the last entry (each row ends in a 10 dp gap). */
+        private int[] rowTops(int[] row) {
+            int rows = 0;
+            for (int i = 0; i < row.length; i++) rows = Math.max(rows, row[i] + spanOf(members.get(i)).rows());
+            int[] heights = new int[rows];
+            Arrays.fill(heights, side);
+            // A compact tile carries its stock name under it, which makes its row taller.
+            for (int i = 0; i < row.length; i++) {
+                if (nameSpace(spanOf(members.get(i))) > 0) heights[row[i]] = side + labelSpace;
+            }
+            int[] tops = new int[rows + 1];
+            for (int r = 0; r < rows; r++) tops[r + 1] = tops[r] + heights[r] + dp(10);
+            return tops;
+        }
+
+        private void rebuildRows() {
+            if (grid == null) {
+                grid = new PackedGrid(getContext());
+                contents.addView(grid, new LinearLayout.LayoutParams(-2, -2));
+            }
+            grid.removeAllViews();
+            for (int i = 0; i < cells.size(); i++) {
+                TileView member = members.get(i);
+                grid.addView(cells.get(i), new ViewGroup.LayoutParams(tileWidth(spanOf(member)), cellHeight(member)));
+            }
+        }
+
+        private int[] cardSize() {
+            int[][] packed = packUnits();
+            int columns = 0;
+            for (int i = 0; i < packed[0].length; i++) {
+                columns = Math.max(columns, packed[0][i] + spanOf(members.get(i)).columns());
+            }
+            int[] tops = rowTops(packed[1]);
+            return new int[]{columns * (side + dp(10)) + dp(36), tops[tops.length - 1] + dp(36)};
+        }
+
+        /** Places the member cells at the spots {@link #packUnits()} gave them. */
+        private final class PackedGrid extends ViewGroup {
+            PackedGrid(android.content.Context context) {
+                super(context);
+                setClipChildren(false);
+                setClipToPadding(false);
+            }
+
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int[][] packed = packUnits();
+                int columns = 0;
+                for (int i = 0; i < packed[0].length; i++) {
+                    columns = Math.max(columns, packed[0][i] + spanOf(members.get(i)).columns());
+                }
+                int[] tops = rowTops(packed[1]);
+                for (int i = 0; i < getChildCount(); i++) {
+                    View child = getChildAt(i);
+                    int index = cells.indexOf(child);
+                    if (index < 0 || index >= members.size()) continue;
+                    child.measure(MeasureSpec.makeMeasureSpec(tileWidth(spanOf(members.get(index))), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(cellHeight(members.get(index)), MeasureSpec.EXACTLY));
+                }
+                setMeasuredDimension(columns * (side + dp(10)), tops[tops.length - 1]);
+            }
+
+            @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                int[][] packed = packUnits();
+                int[] tops = rowTops(packed[1]);
+                for (int i = 0; i < getChildCount(); i++) {
+                    View child = getChildAt(i);
+                    int index = cells.indexOf(child);
+                    if (index < 0 || index >= members.size()) continue;
+                    int x = packed[0][index] * (side + dp(10)) + dp(5);
+                    int y = tops[packed[1][index]] + dp(5);
+                    child.layout(x, y, x + child.getMeasuredWidth(), y + child.getMeasuredHeight());
+                }
+            }
+        }
+
         private void prepareMemberRenderer(TileView member) {
-            member.syncRenderer(memberSpan);
-            if (memberSpan.equals(TileLayout.Span.SMALL)) return;
+            TileLayout.Span span = spanOf(member);
+            member.syncRenderer(span);
+            if (span.equals(TileLayout.Span.SMALL)) return;
             View compact = member.obtainRenderer(TileLayout.SIZES.indexOf(TileLayout.Span.SMALL));
             if (compact != null) {
-                compact.setLayoutParams(new FrameLayout.LayoutParams(memberHeight, memberHeight, Gravity.CENTER));
+                compact.setLayoutParams(new FrameLayout.LayoutParams(side, side, Gravity.CENTER));
                 compact.setClickable(false);
                 compact.setLongClickable(false);
                 compact.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             }
         }
 
+        /** Tap on a member in edit mode: 1x1, 2x1, 2x2, 4x1, then back to 1x1. */
+        private void cycleSize(TileView member) {
+            List<TileLayout.Span> sizes = TileLayout.FOLDER_SIZES;
+            applySize(member, sizes.get((sizes.indexOf(spanOf(member)) + 1) % sizes.size()));
+        }
+
+        private void applySize(TileView member, TileLayout.Span next) {
+            if (members.indexOf(member) < 0 || closing || dragged != null || !previousCells.isEmpty()
+                    || removingCell != null) return;
+            resetReflow();
+            rememberCellPositions(null);
+            folderMemberSizes.put(member.source.id(), next);
+            preferences.saveFolderMemberSizes(folderMemberSizes);
+            member.releaseNativeView();
+            prepareMemberRenderer(member);
+            member.updateTileName();
+            ResizeGrip handle = memberGrips.get(member);
+            if (handle != null) {
+                ((FrameLayout.LayoutParams) handle.getLayoutParams()).bottomMargin = nameSpace(next);
+                handle.requestLayout();
+            }
+            rebuildRows();
+            animateCardSize();
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            requestLayout();
+        }
+
         private void addEditorHandle(FrameLayout cell, TileView member) {
             View shield = new View(getContext());
             shield.setClickable(true);
+            shield.setOnClickListener(v -> cycleSize(member));
             shield.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             cell.addView(shield, new FrameLayout.LayoutParams(-1, -1));
             TextView extract = new TextView(getContext());
@@ -1578,7 +1741,72 @@ final class TileGrid extends ViewGroup {
             extract.setContentDescription(localized("Take out of folder", "Убрать из папки"));
             extract.setOnClickListener(v -> animateExtraction(cell, member));
             cell.addView(extract, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP | Gravity.LEFT));
+            // The same corner handle the grid uses: drag it to resize this tile on its own.
+            ResizeGrip handle = new ResizeGrip(getContext());
+            FrameLayout.LayoutParams handleParams = new FrameLayout.LayoutParams(dp(30), dp(30),
+                    Gravity.BOTTOM | Gravity.RIGHT);
+            handleParams.bottomMargin = nameSpace(spanOf(member));
+            cell.addView(handle, handleParams);
+            memberGrips.put(member, handle);
+            cell.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> followGrip(member));
         }
+
+        private void followGrip(TileView member) {
+            ResizeGrip handle = memberGrips.get(member);
+            if (handle == null) return;
+            TileLayout.Span span = spanOf(member);
+            float w = tileWidth(span), h = tileHeight(span), pitch = side + dp(10);
+            float widthProgress = Math.max(0, Math.min(1, (w - side) / pitch));
+            float heightProgress = Math.max(0, Math.min(1, (h - side) / pitch));
+            float corner = Math.min(w, h) * (.5f - .28f * Math.min(widthProgress, heightProgress));
+            float requested = configuredRadius(span, Math.round(w), Math.round(h));
+            if (requested >= 0) corner = requested;
+            handle.followCorner(Math.max(dp(2), corner));
+        }
+
+        private boolean hitsResizeGrip(TileView member, float x, float y) {
+            ResizeGrip handle = memberGrips.get(member);
+            if (handle == null || handle.getVisibility() != VISIBLE) return false;
+            handle.getLocationOnScreen(location);
+            return Math.hypot(x - (location[0] + handle.getWidth() / 2f), y - (location[1] + handle.getHeight() / 2f))
+                    <= dp(24);
+        }
+
+        /**
+         * The corner handle sets width and height separately: right and left change the columns, down and up the
+         * rows, and the tile takes the closest of the four folder sizes.
+         */
+        private void resizeByDrag(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                ResizeGrip handle = memberGrips.get(resizeTarget);
+                if (handle != null) handle.setDragging(false);
+                resizeTarget = null;
+                return;
+            }
+            int index = event.findPointerIndex(pointer);
+            if (action != MotionEvent.ACTION_MOVE || index < 0 || closing || removingCell != null
+                    || !previousCells.isEmpty()) return;
+            float dx = event.getRawX(index) - downX, dy = event.getRawY(index) - downY;
+            float columns = dx >= 0
+                    ? resizeStartCols + (TileLayout.COLUMNS - resizeStartCols) * Math.min(1f, dx / resizeRoomRight)
+                    : Math.max(1f, resizeStartCols + dx / (side + dp(10)));
+            float rows = Math.max(1f, Math.min(2f, resizeStartRows + dy / (side + dp(10))));
+            TileLayout.Span best = spanOf(resizeTarget);
+            float bestDistance = Float.MAX_VALUE;
+            for (TileLayout.Span candidate : TileLayout.FOLDER_SIZES) {
+                float across = (columns - candidate.columns()) / (TileLayout.COLUMNS - 1f);
+                float down = rows - candidate.rows();
+                float distance = across * across + down * down;
+                // On a tie the larger tile wins, so a pull outward always grows it.
+                if (distance <= bestDistance + 1e-4f) {
+                    best = candidate;
+                    bestDistance = distance;
+                }
+            }
+            if (!best.equals(spanOf(resizeTarget))) applySize(resizeTarget, best);
+        }
+
 
         private void animateExtraction(FrameLayout cell, TileView member) {
             if (closing || removingCell != null || !previousCells.isEmpty() || dragged != null || progress < .96f) return;
@@ -1600,17 +1828,8 @@ final class TileGrid extends ViewGroup {
                         restoreMemberToGrid(member);
                         // Its old cell may now belong to the folder, so reserve the live grid first.
                         member.cell = null;
-                        LinearLayout row = (LinearLayout) cell.getParent();
-                        int rowIndex = contents.indexOfChild(row);
-                        row.removeView(cell);
-                        while (rowIndex + 1 < contents.getChildCount()) {
-                            LinearLayout next = (LinearLayout) contents.getChildAt(++rowIndex);
-                            View first = next.getChildAt(0);
-                            next.removeView(first);
-                            row.addView(first);
-                            row = next;
-                        }
-                        if (row.getChildCount() == 0) contents.removeView(row);
+                        ((ViewGroup) cell.getParent()).removeView(cell);
+                        rebuildRows();
 
                         // Keep the open editor anchored until it is dismissed, even with one member.
                         folders.put(id, remaining);
@@ -1644,13 +1863,12 @@ final class TileGrid extends ViewGroup {
         }
 
         private void animateCardSize() {
-            int columns = Math.min(columnLimit, members.size());
-            int rows = (members.size() + columns - 1) / columns;
             animatedWidth = card.getWidth();
             animatedHeight = card.getHeight();
+            int[] size = cardSize();
             FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) card.getLayoutParams();
-            params.width = columns * (cellWidth + dp(10)) + dp(36);
-            params.height = rows * (memberHeight + dp(10)) + dp(36);
+            params.width = size[0];
+            params.height = size[1];
             card.setLayoutParams(params);
         }
 
@@ -1802,26 +2020,35 @@ final class TileGrid extends ViewGroup {
                     member.setTranslationX((fromX * (1 - p) + left * p - dx) / sx - left);
                     member.setTranslationY((fromY * (1 - p) + top * p - dy) / sy - top);
                     float scaleX = Math.max(.05f, thumbnail.width() / cell.getWidth() * (1 - p) + p);
-                    float scaleY = Math.max(.05f, thumbnail.height() / cell.getHeight() * (1 - p) + p);
+                    // The tile body (not the whole cell) is what meets the thumbnail.
+                    float scaleY = Math.max(.05f, thumbnail.height() / tileHeight(spanOf(member)) * (1 - p) + p);
                     member.setScaleX(scaleX / sx);
                     member.setScaleY(scaleY / sy);
                     member.setAlpha(i < FOLDER_PREVIEW_COUNT ? 1 : blendProgress((fraction - .17f) / .67f));
-                    if (memberSpan.equals(TileLayout.Span.WIDE)) {
+                    if (!spanOf(member).equals(TileLayout.Span.SMALL)) {
                         float wideAlpha = blendProgress((fraction - .22f) / .60f);
-                        drawFolderMemberWidth(member, wideAlpha, scaleY / scaleX);
+                        // A 1x1 tile that grows from the thumbnail's size to its own, whatever the tile's size.
+                        float compactSize = thumbnail.height() * (1 - p) + side * p;
+                        drawFolderMemberWidth(member, wideAlpha, compactSize / (side * scaleX),
+                                compactSize / (side * scaleY));
                     }
                 }
             }
+            // The corner resize grips live in the cells, not in the members, so nothing fades them with the
+            // tiles: without this they stay fully drawn while the card folds and vanish only when it is removed.
+            float gripAlpha = blendProgress(fraction);
+            for (ResizeGrip grip : memberGrips.values()) grip.setAlpha(gripAlpha);
             invalidate();
         }
 
-        private void drawFolderMemberWidth(TileView member, float wideAlpha, float compactScaleX) {
+        private void drawFolderMemberWidth(TileView member, float wideAlpha, float compactScaleX, float compactScaleY) {
             member.folderWideProgress = wideAlpha;
             member.material.invalidate();
             member.caption.invalidate();
             View compact = member.renderers[0];
             if (compact != null) {
                 compact.setScaleX(compactScaleX);
+                compact.setScaleY(compactScaleY);
                 compact.setAlpha(1 - wideAlpha);
                 compact.setVisibility(wideAlpha == 1 ? INVISIBLE : VISIBLE);
                 if (member.nativeView != null) member.nativeView.setAlpha(wideAlpha);
@@ -1846,6 +2073,21 @@ final class TileGrid extends ViewGroup {
             return view.getGlobalVisibleRect(bounds) && bounds.contains((int) x, (int) y);
         }
 
+        /** LSPosed log aid: every member's id, type and on-screen rectangle, to see which one a tap lands on. */
+        private String memberBounds() {
+            StringBuilder text = new StringBuilder();
+            Rect rect = new Rect();
+            for (int i = 0; i < members.size(); i++) {
+                TileView member = members.get(i);
+                if (i > 0) text.append(" | ");
+                text.append(i).append(' ').append(member.source.id()).append(' ')
+                        .append(member.source.getClass().getSimpleName()).append(' ')
+                        .append(spanOf(member).columns()).append('x').append(spanOf(member).rows()).append(' ')
+                        .append(member.getGlobalVisibleRect(rect) ? rect.flattenToString() : "not visible");
+            }
+            return text.toString();
+        }
+
         @Override public boolean onInterceptTouchEvent(MotionEvent event) {
             int action = event.getActionMasked();
             if (closing || removingCell != null || !previousCells.isEmpty()) return true;
@@ -1854,8 +2096,26 @@ final class TileGrid extends ViewGroup {
                 pointer = event.getPointerId(0);
                 downX = event.getRawX();
                 downY = event.getRawY();
+                resizeTarget = null;
+                if (!editing) diag("Folder touch: down " + Math.round(downX) + "," + Math.round(downY)
+                        + " card " + (contains(card, downX, downY) ? bounds.flattenToString() : "missed")
+                        + " members " + memberBounds());
                 if (!contains(card, downX, downY)) return true;
                 if (editing && progress > .96f) {
+                    for (TileView member : members) {
+                        if (hitsResizeGrip(member, downX, downY)) {
+                            resizeTarget = member;
+                            TileLayout.Span startSpan = spanOf(member);
+                            resizeStartCols = startSpan.columns();
+                            resizeStartRows = startSpan.rows();
+                            // Reaching the folder's edge is the widest the tile can get, wherever it starts.
+                            card.getLocationOnScreen(location);
+                            resizeRoomRight = Math.max(dp(48), location[0] + card.getWidth() - downX);
+                            memberGrips.get(member).setDragging(true);
+                            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                            return true;
+                        }
+                    }
                     for (TileView member : members) {
                         if (contains(member, downX, downY)) {
                             candidate = member;
@@ -1865,6 +2125,7 @@ final class TileGrid extends ViewGroup {
                     }
                 }
             }
+            if (resizeTarget != null) return true;
             return super.onInterceptTouchEvent(event);
         }
 
@@ -1894,6 +2155,10 @@ final class TileGrid extends ViewGroup {
 
         @Override public boolean onTouchEvent(MotionEvent event) {
             int action = event.getActionMasked();
+            if (resizeTarget != null) {
+                resizeByDrag(event);
+                return true;
+            }
             if (closing || removingCell != null || !previousCells.isEmpty()) return true;
             if (dragged != null) {
                 int index = event.findPointerIndex(pointer);
@@ -1939,6 +2204,8 @@ final class TileGrid extends ViewGroup {
             offsetY = downY - location[1];
             int width = member.getWidth(), height = member.getHeight();
             originalCell.removeView(member);
+            ResizeGrip liftedGrip = memberGrips.get(member);
+            if (liftedGrip != null) liftedGrip.setVisibility(INVISIBLE);
             addView(member, new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.LEFT));
             member.setTranslationZ(dp(10));
             member.setPivotX(width / 2f);
@@ -1976,17 +2243,20 @@ final class TileGrid extends ViewGroup {
 
         private void animateDraggedWidth(float target) {
             TileView member = dragged;
-            if (!memberSpan.equals(TileLayout.Span.WIDE) || member.renderers[0] == null) return;
+            TileLayout.Span span = spanOf(member);
+            if (span.equals(TileLayout.Span.SMALL) || member.renderers[0] == null) return;
             if (dragWidthMotion != null) dragWidthMotion.cancel();
             dragWidthMotion = ValueAnimator.ofFloat(member.folderWideProgress, target);
             dragWidthMotion.setDuration(190);
             dragWidthMotion.setInterpolator(new DecelerateInterpolator());
             dragWidthMotion.addUpdateListener(animation -> {
                 float fraction = (float) animation.getAnimatedValue();
-                float compactScale = memberHeight / (float) cellWidth;
-                float scale = compactScale + (1f - compactScale) * fraction;
-                member.setScaleX(scale);
-                drawFolderMemberWidth(member, fraction, 1f / scale);
+                // Taken out, any folder size shrinks to the compact tile; both sides follow the tile's own size.
+                float compactX = side / (float) tileWidth(span), compactY = side / (float) tileHeight(span);
+                float scaleX = compactX + (1f - compactX) * fraction, scaleY = compactY + (1f - compactY) * fraction;
+                member.setScaleX(scaleX);
+                member.setScaleY(scaleY);
+                drawFolderMemberWidth(member, fraction, 1f / scaleX, 1f / scaleY);
             });
             dragWidthMotion.start();
         }
@@ -2096,26 +2366,25 @@ final class TileGrid extends ViewGroup {
             member.releaseNativeView();
             prepareMemberRenderer(member);
             cell.addView(member, 0, new FrameLayout.LayoutParams(-1, -1));
+            ResizeGrip returnedGrip = memberGrips.get(member);
+            if (returnedGrip != null) returnedGrip.setVisibility(VISIBLE);
             int from = cells.indexOf(cell);
             if (target >= 0 && target != from) swapMembers(from, target);
             drawProgress(progress);
         }
 
         private void swapMembers(int from, int to) {
-            FrameLayout first = cells.get(from), second = cells.get(to);
-            LinearLayout firstRow = (LinearLayout) first.getParent(), secondRow = (LinearLayout) second.getParent();
-            int firstIndex = firstRow.indexOfChild(first), secondIndex = secondRow.indexOfChild(second);
-            firstRow.removeView(first);
-            secondRow.removeView(second);
-            if (firstRow == secondRow && firstIndex > secondIndex) {
-                firstRow.addView(first, secondIndex);
-                firstRow.addView(second, firstIndex);
-            } else {
-                firstRow.addView(second, firstIndex);
-                secondRow.addView(first, secondIndex);
-            }
             java.util.Collections.swap(cells, from, to);
             java.util.Collections.swap(members, from, to);
+            rebuildRows();
+            // Tiles differ in size, so the card follows the new row packing.
+            int[] size = cardSize();
+            FrameLayout.LayoutParams cardParams = (FrameLayout.LayoutParams) card.getLayoutParams();
+            if (cardParams.width != size[0] || cardParams.height != size[1]) {
+                cardParams.width = size[0];
+                cardParams.height = size[1];
+                card.setLayoutParams(cardParams);
+            }
             for (int index : new int[]{from, to}) {
                 TileView member = members.get(index);
                 member.releaseNativeView();
@@ -2294,17 +2563,28 @@ final class TileGrid extends ViewGroup {
             for (int i = 0; i < members.size(); i++) {
                 Thumbnail thumbnail = thumbnails.get(members.get(i).source.id());
                 if (thumbnail != null) {
-                    thumbnail.view().setImportantForAccessibility(i < 3 ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    thumbnail.view().setImportantForAccessibility(i < (fourFullTiles ? 4 : 3) ? IMPORTANT_FOR_ACCESSIBILITY_AUTO
                             : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                 }
             }
-            expand.bringToFront();
+            if (fourFullTiles) {
+                // All four slots are tiles that run on a tap: the folder opens from what is left of the preview
+                // around them, so the opener goes under the tiles and covers the whole preview.
+                int under = surface == null ? 0 : 1;
+                if (indexOfChild(expand) != under) {
+                    removeView(expand);
+                    addView(expand, under, new FrameLayout.LayoutParams(0, 0));
+                }
+            } else {
+                // Three tiles and a mini cluster: the cluster in the fourth slot is the folder's opener.
+                expand.bringToFront();
+            }
             requestLayout();
         }
 
         View quickAnchor(String spec) {
             List<TileView> members = folderMembers(id);
-            for (int i = 0; i < Math.min(3, members.size()); i++) {
+            for (int i = 0; i < Math.min(fourFullTiles ? 4 : 3, members.size()); i++) {
                 if (!members.get(i).source.id().equals(spec)) continue;
                 Thumbnail thumbnail = thumbnails.get(spec);
                 return thumbnail == null ? null : thumbnail.tile().dialogAnchor(thumbnail.view());
@@ -2361,7 +2641,8 @@ final class TileGrid extends ViewGroup {
             List<TileView> members = folderMembers(id);
             float side = Math.min(getWidth(), getHeight()) * .37f;
             float expandX = getWidth() * .71f, expandY = getHeight() * .71f;
-            expand.layout(Math.round(expandX - side / 2), Math.round(expandY - side / 2),
+            if (fourFullTiles) expand.layout(0, 0, getWidth(), getHeight());
+            else expand.layout(Math.round(expandX - side / 2), Math.round(expandY - side / 2),
                     Math.round(expandX + side / 2), Math.round(expandY + side / 2));
             for (int i = 0; i < members.size(); i++) {
                 Thumbnail thumbnail = thumbnails.get(members.get(i).source.id());
@@ -4597,8 +4878,10 @@ final class TileGrid extends ViewGroup {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
+            // A tile inside an open folder has no grid cell; it is judged by the size it is drawn at.
+            TileLayout.Span touchSpan = cell != null ? cell.span() : renderedSpan;
             if (!keyguardBlocks(source) && !editing && state != null && state.secondary()
-                    && cell.span().equals(TileLayout.Span.WIDE)
+                    && TileLayout.Span.WIDE.equals(touchSpan)
                     && event.getActionMasked() == MotionEvent.ACTION_UP
                     && event.getX() >= getWidth() * .52f && isPressed()) {
                 MotionEvent cancel = MotionEvent.obtain(event);
@@ -4823,7 +5106,7 @@ final class TileGrid extends ViewGroup {
         }
 
         private void drawCaptions(Canvas canvas, float w, float h, float alphaMultiplier) {
-            float wide = blending ? widthBlend : renderedSpan.columns() == 2 ? 1 : 0;
+            float wide = blending ? widthBlend : renderedSpan.columns() >= 2 ? 1 : 0;
             float tall = blending ? heightBlend : renderedSpan.rows() == 2 ? 1 : 0;
             float visible = (1 - (1 - tall) * (1 - wide)) * alphaMultiplier;
             if (visible < .005f) return;
