@@ -21,6 +21,10 @@ public final class PanelSettings {
     private static final int DEFAULT_CASCADE = 100;
     static final String APPEARANCE = "tile_appearance";
     static final String WIDE_FOLDERS = "wide_folders";
+    /** Tile size inside an open folder: one of {@link #FOLDER_TILE_SIZES}; absent falls back to the legacy switch. */
+    static final String FOLDER_TILE_SIZE = "folder_tile_size";
+    /** Folder tile sizes, in the order the settings offer them (columns x rows). */
+    public static final List<String> FOLDER_TILE_SIZES = List.of("1x1", "2x1", "2x2", "4x1");
     static final String WHITE_WIDE_TILES = "white_wide_tiles";
     /** Vertical panel rail at the right edge that switches between the grid panels; absent means off. */
     static final String PAGE_RAIL = "page_rail";
@@ -110,6 +114,20 @@ public final class PanelSettings {
         return String.join(",", parseRailIcons(String.join(",", icons)));
     }
 
+    /** Tile size of an open folder's members: the chosen size, else the legacy "wide folders" switch. */
+    static TileLayout.Span readFolderSpan(SharedPreferences preferences) {
+        String stored = preferences.getString(FOLDER_TILE_SIZE, "");
+        if (!FOLDER_TILE_SIZES.contains(stored)) {
+            return preferences.getBoolean(WIDE_FOLDERS, false) ? TileLayout.Span.WIDE : TileLayout.Span.SMALL;
+        }
+        return switch (stored) {
+            case "2x1" -> TileLayout.Span.WIDE;
+            case "2x2" -> TileLayout.Span.LARGE;
+            case "4x1" -> TileLayout.Span.FULL_WIDE;
+            default -> TileLayout.Span.SMALL;
+        };
+    }
+
     static List<String> readRailIcons(SharedPreferences preferences) {
         return parseRailIcons(preferences.getString(PAGE_RAIL_ICONS, ""));
     }
@@ -185,6 +203,20 @@ public final class PanelSettings {
 
     public static boolean setWideFolders(Context context, boolean enabled) {
         if (!local(context).edit().putBoolean(WIDE_FOLDERS, enabled).commit()) return false;
+        publishLater(context, false);
+        return true;
+    }
+
+    /** Folder tile size ("1x1", "2x1", "2x2", "4x1"); without a choice the legacy wide switch decides. */
+    public static String configuredFolderTileSize(Context context) {
+        String stored = local(context).getString(FOLDER_TILE_SIZE, "");
+        if (FOLDER_TILE_SIZES.contains(stored)) return stored;
+        return configuredWideFolders(context) ? "2x1" : "1x1";
+    }
+
+    public static boolean setFolderTileSize(Context context, String size) {
+        if (!FOLDER_TILE_SIZES.contains(size)) return false;
+        if (!local(context).edit().putString(FOLDER_TILE_SIZE, size).commit()) return false;
         publishLater(context, false);
         return true;
     }
@@ -310,6 +342,7 @@ public final class PanelSettings {
             boolean moduleEnabled = moduleConfigured(context);
             int cascade = configuredCascade(context);
             boolean wideFolders = configuredWideFolders(context);
+            String folderTileSize = configuredFolderTileSize(context);
             boolean whiteWideTiles = configuredWhiteWideTiles(context);
             boolean pageRail = configuredPageRail(context);
             boolean stockPageDots = configuredStockPageDots(context);
@@ -321,6 +354,7 @@ public final class PanelSettings {
                     || preferences.getInt(CASCADE, DEFAULT_CASCADE) != cascade
                     || !appearance.equals(preferences.getString(APPEARANCE, ""))
                     || preferences.getBoolean(WIDE_FOLDERS, false) != wideFolders
+                    || !folderTileSize.equals(preferences.getString(FOLDER_TILE_SIZE, ""))
                     || preferences.getBoolean(WHITE_WIDE_TILES, false) != whiteWideTiles
                     || preferences.getBoolean(PAGE_RAIL, false) != pageRail
                     || preferences.getBoolean(STOCK_PAGE_DOTS, false) != stockPageDots
@@ -329,6 +363,7 @@ public final class PanelSettings {
                 if (!preferences.edit().putBoolean(ENABLED, enabled)
                         .putBoolean(MODULE_ENABLED, moduleEnabled).putInt(CASCADE, cascade)
                         .putString(APPEARANCE, appearance).putBoolean(WIDE_FOLDERS, wideFolders)
+                        .putString(FOLDER_TILE_SIZE, folderTileSize)
                         .putBoolean(WHITE_WIDE_TILES, whiteWideTiles).putBoolean(PAGE_RAIL, pageRail)
                         .putBoolean(STOCK_PAGE_DOTS, stockPageDots)
                         .putBoolean(LOCK_SCREEN_ACTIONS, lockScreenActions)

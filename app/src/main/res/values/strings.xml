@@ -90,6 +90,12 @@
     <string name="collage_pick_color_source">Add the original photo again to recover color in older images.</string>
     <string name="grid_wide_folders">Wide tiles in folders</string>
     <string name="grid_wide_folders_help">Show 2×1 tiles in two columns when a folder opens</string>
+    <string name="grid_folder_tile_size">Folder tile size</string>
+    <string name="grid_folder_tile_size_help">Default size of the tiles in an open folder. In edit mode, drag or tap a tile\'s corner handle in the folder to give only that tile 1×1, 2×1, 2×2 or 4×1. Applies the next time a folder opens</string>
+    <string name="grid_folder_tile_size_1x1">Compact (1×1)</string>
+    <string name="grid_folder_tile_size_2x1">Wide (2×1)</string>
+    <string name="grid_folder_tile_size_2x2">Large (2×2)</string>
+    <string name="grid_folder_tile_size_4x1">Full width (4×1)</string>
     <string name="grid_white_wide_tiles">White active tiles</string>
     <string name="grid_white_wide_tiles_help">Fill the entire 2×1 tile when it\'s on</string>
     <string name="shortcut_logo_only">App logo only</string>
