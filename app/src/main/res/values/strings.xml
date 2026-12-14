@@ -90,6 +90,12 @@
     <string name="collage_pick_color_source">Add the original photo again to recover color in older images.</string>
     <string name="grid_wide_folders">Wide tiles in folders</string>
     <string name="grid_wide_folders_help">Show 2×1 tiles in two columns when a folder opens</string>
+    <string name="grid_folder_tile_size">Folder tile size</string>
+    <string name="grid_folder_tile_size_help">Default size of the tiles in an open folder. In edit mode, drag or tap a tile\'s corner handle in the folder to give only that tile 1×1, 2×1, 2×2 or 4×1. Applies the next time a folder opens</string>
+    <string name="grid_folder_tile_size_1x1">Compact (1×1)</string>
+    <string name="grid_folder_tile_size_2x1">Wide (2×1)</string>
+    <string name="grid_folder_tile_size_2x2">Large (2×2)</string>
+    <string name="grid_folder_tile_size_4x1">Full width (4×1)</string>
     <string name="grid_white_wide_tiles">White active tiles</string>
     <string name="grid_white_wide_tiles_help">Fill the entire 2×1 tile when it\'s on</string>
     <string name="shortcut_logo_only">App logo only</string>
@@ -100,4 +106,18 @@
     <string name="shortcut_background_opacity">Background opacity · %1$d%%</string>
     <string name="shortcut_active_material">Active tile material on logo</string>
     <string name="module_master_switch">Yamada tweaks</string>
+    <string name="grid_lock_screen_actions">Tiles work on lock screen</string>
+    <string name="grid_lock_screen_actions_help">Tap and long-press tiles, and open folders, on the lock screen without unlocking first. Tiles that the system itself protects may still ask to unlock</string>
+    <string name="grid_page_rail">Panel rail</string>
+    <string name="grid_stock_page_dots">Stock page dots</string>
+    <string name="grid_stock_page_dots_help">SystemUI\'s own page dots under the tiles, always shown. With the panel rail on they follow the rail\'s panels</string>
+    <string name="grid_page_rail_help">Vertical rail at the right edge: main panel, media player, then up to 4 extra panels added with the rail\'s \"+\". Long-press an extra panel\'s mark to delete it. Slide along the rail to switch panels</string>
+    <string name="grid_page_rail_icon_main">Main panel mark</string>
+    <string name="grid_page_rail_icon_panel">Extra panel %1$d mark</string>
+    <string name="grid_page_rail_icon_heart">Heart</string>
+    <string name="grid_page_rail_icon_music">Music</string>
+    <string name="grid_page_rail_icon_signal">Connections</string>
+    <string name="grid_page_rail_icon_star">Star</string>
+    <string name="grid_page_rail_icon_home">Home</string>
+    <string name="grid_page_rail_icon_dot">Dot</string>
 </resources>

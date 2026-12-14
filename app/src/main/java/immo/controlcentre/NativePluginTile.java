@@ -21,6 +21,20 @@ import java.util.function.Consumer;
 final class NativePluginTile implements TileSource {
     static final String DEVICE_SPEC = "innerFake_device";
     private static final Set<Object> MOUNTED_HOLDERS = Collections.newSetFromMap(new WeakHashMap<>());
+    /**
+     * The size each stock plug-in last got through setNewSize(). One plug-in (My Devices) can have a card on the
+     * main panel and on an extra rail panel: the size is the plug-in's own, so the card set last decides it for
+     * both, and the other card is drawn in the wrong width (a 2x1 card with a 4x1 layout cut off square).
+     */
+    private static final java.util.Map<Object, TileLayout.Span> PLUGIN_SIZES = new WeakHashMap<>();
+    /**
+     * The stock plug-in keeps ONE live panel: every onCreateView() (EditablePluginViewHolder.attachPluginViewIfNeeded)
+     * destroys the panel in the previous container and builds it in the new one, and setNewSize() only rebuilds that
+     * last container (SystemUI.apk: SysUiPluginService.onCreateView / FixedSeparateModelPanel.setNewSize). So the
+     * card on screen must own the live panel, or a resize lands in the other panel's card: the main 2x1 card kept a
+     * stale 4x1 layout cut off square, and the extra panel's card showed small, then grew (리노, 12-09).
+     */
+    private static final java.util.Map<Object, Object> LIVE_HOST = new WeakHashMap<>();
 
     static boolean isMounted(Object holder) {
         return MOUNTED_HOLDERS.contains(holder);
@@ -125,6 +139,13 @@ final class NativePluginTile implements TileSource {
         return restoreCatalogDevice(api, recycler, model, new TileLayout.Span(width, 1));
     }
 
+    /** The width (2 or 4 columns) picked for the My Devices entry in the stock catalog, or 0. */
+    static int catalogWidth(Api api, Object info) throws ReflectiveOperationException {
+        if (api == null || info == null) return 0;
+        int width = (int) api.columns().invoke(api.size().invoke(info));
+        return width == 2 || width == 4 ? width : 0;
+    }
+
     static NativePluginTile restoreCatalogDevice(Api api, View recycler, Object model, TileLayout.Span size)
             throws ReflectiveOperationException {
         Class<?> modelType = model.getClass();
@@ -132,7 +153,20 @@ final class NativePluginTile implements TileSource {
         Method getFlow = interactor.getClass().getMethod("getDataFlow");
         Object flow = getFlow.invoke(interactor);
         Object value = getFlow.getReturnType().getMethod("getValue").invoke(flow);
-        if (!(value instanceof Iterable<?> plugins)) return null;
+        if (!(value instanceof Iterable<?> plugins)) {
+            RailPanel.trace("My Devices: plug-in list is " + (value == null ? null : value.getClass().getName()));
+            return null;
+        }
+        StringBuilder seen = new StringBuilder();
+        for (Object plugin : plugins) {
+            try {
+                seen.append(api.plugin().isInstance(plugin) ? api.spec().invoke(plugin) : plugin.getClass().getSimpleName())
+                        .append(' ');
+            } catch (ReflectiveOperationException | RuntimeException unreadable) {
+                seen.append("? ");
+            }
+        }
+        RailPanel.trace("My Devices: stock plug-ins [" + seen.toString().trim() + "]");
         for (Object plugin : plugins) {
             if (!api.plugin().isInstance(plugin) || !DEVICE_SPEC.equals(api.spec().invoke(plugin))) continue;
             ClassLoader loader = modelType.getClassLoader();
@@ -275,9 +309,17 @@ final class NativePluginTile implements TileSource {
     }
 
     void refresh(View view, boolean mounted, boolean editing) {
+        refresh(view, mounted, editing, true);
+    }
+
+    /** {@code sizeOwner}: this card is on the panel on screen, so the plug-in takes its size again if needed. */
+    void refresh(View view, boolean mounted, boolean editing, boolean sizeOwner) {
         if (view instanceof Host host) {
             host.editing = editing;
-            if (mounted) host.mount();
+            if (mounted) {
+                host.mount();
+                if (sizeOwner) host.claimSize();
+            }
             else host.restore();
         }
     }
@@ -292,6 +334,7 @@ final class NativePluginTile implements TileSource {
         private int index;
         private float stockScaleX, stockScaleY, stockPivotX, stockPivotY, stockTranslationX, stockTranslationY;
         private int actualCardRight, actualCardBottom;
+        private String lastGeometry, lastFit;
         private boolean editing;
         private ResizePreview resizePreview;
         private float previewScale = 1f, previewOffsetX, previewOffsetY;
@@ -595,10 +638,42 @@ final class NativePluginTile implements TileSource {
                 if (current != tile) return;
                 int viewportWidth = getWidth();
                 boolean wider = measuredRight > tile.getMeasuredWidth() && measuredRight < viewportWidth * 2;
+                if (measuredRight >= viewportWidth * 2 && tile.getMeasuredWidth() > 0) {
+                    // In an extra panel the stock capsule is now and then laid out at the 4x1 width (1015 px in a
+                    // 483 px card, LSPosed log 12-14) and was cut square at the card's right end. Lay the stock
+                    // capsule out again at its card's width, keeping its own side inset, so it keeps its own
+                    // rounded ends and rim. Scaling the whole card to fit (478) made it half size; clipping it
+                    // (7ed3354) cut the stock rim.
+                    int stockRight = measuredRight;
+                    int inset = Math.max(0, measuredRight - child.getWidth());
+                    int fitted = Math.max(1, tile.getMeasuredWidth() - 2 * inset);
+                    child.measure(MeasureSpec.makeMeasureSpec(fitted, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(child.getHeight(), MeasureSpec.EXACTLY));
+                    child.layout(child.getLeft(), child.getTop(), child.getLeft() + fitted, child.getBottom());
+                    measuredRight = inset + fitted;
+                    String fit = "My Devices: stock capsule laid out to " + stockRight + " px in a "
+                            + tile.getMeasuredWidth() + " px card; fitted to " + fitted;
+                    if (!fit.equals(lastFit)) {
+                        lastFit = fit;
+                        RailPanel.trace(fit);
+                    }
+                }
                 boolean taller = measuredBottom > tile.getMeasuredHeight() && measuredBottom < getHeight() * 2;
                 if (wider) actualCardRight = measuredRight;
                 if (taller) actualCardBottom = measuredBottom;
                 if (wider || taller) post(this::requestLayout);
+                // Diagnostic (kept): where the stock capsule ends against this card, once per geometry.
+                String geometry = "My Devices card " + requestedSize.columns() + "x" + requestedSize.rows()
+                        + (local != null ? " (extra panel)" : " (main)") + ": host " + getWidth() + "x" + getHeight()
+                        + ", stock card right " + measuredRight + " bottom " + measuredBottom + ", tile "
+                        + tile.getMeasuredWidth() + "x" + tile.getMeasuredHeight() + " scale " + tile.getScaleX()
+                        + ", live " + (LIVE_HOST.get(plugin) == this) + ", plugin size "
+                        + (PLUGIN_SIZES.get(plugin) == null ? "?" : PLUGIN_SIZES.get(plugin).columns() + "x"
+                        + PLUGIN_SIZES.get(plugin).rows());
+                if (!geometry.equals(lastGeometry)) {
+                    lastGeometry = geometry;
+                    RailPanel.trace(geometry);
+                }
             } catch (ReflectiveOperationException | RuntimeException unavailable) {
                 // The size reported by the stock holder remains available.
             }
@@ -611,11 +686,53 @@ final class NativePluginTile implements TileSource {
             requestLayout();
         }
 
+        /** Another card of the same plug-in changed its size: give it this card's size back. */
+        void claimSize() {
+            if (tile == null || api.sizing() == null || resizePreview != null) return;
+            if (LIVE_HOST.get(plugin) != this && owner != null) {
+                if (takeLivePanel()) {
+                    RailPanel.trace("My Devices: live panel moved to the card on screen"
+                            + ", size " + requestedSize.columns() + "x" + requestedSize.rows());
+                    applySize(requestedSize);
+                    actualCardRight = actualCardBottom = 0;
+                    requestLayout();
+                    return;
+                }
+            }
+            TileLayout.Span current = PLUGIN_SIZES.get(plugin);
+            if (current == null || current.equals(requestedSize)) return;
+            RailPanel.trace("My Devices: size " + current.columns() + "x" + current.rows() + " back to "
+                    + requestedSize.columns() + "x" + requestedSize.rows());
+            applySize(requestedSize);
+            actualCardRight = actualCardBottom = 0;
+            requestLayout();
+        }
+
+        /** Rebuilds the plug-in's single live panel inside this card's holder, as the stock holder does on bind. */
+        private boolean takeLivePanel() {
+            try {
+                java.lang.reflect.Field attached = ControlCentreModule.field(api.holder(), "isPluginViewAttached");
+                attached.setBoolean(owner, false);
+                api.holder().getMethod("attachPluginViewIfNeeded").invoke(owner);
+                if (!attached.getBoolean(owner)) {
+                    RailPanel.trace("My Devices: holder not listening, live panel stays where it is");
+                    return false;
+                }
+                LIVE_HOST.put(plugin, this);
+                return true;
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                RailPanel.trace("My Devices: cannot move the live panel (" + unavailable + ")");
+                LIVE_HOST.put(plugin, this);
+                return false;
+            }
+        }
+
         private void applySize(TileLayout.Span size) {
             try {
                 Sizing sizing = api.sizing();
                 sizing.apply().invoke(plugin, sizing.span().newInstance(size.columns(), size.rows()));
                 appliedSize = size;
+                PLUGIN_SIZES.put(plugin, size);
             } catch (ReflectiveOperationException | RuntimeException unavailable) {
                 Log.w(ControlCentreModule.TAG, "Unable to resize the stock plug-in tile", unavailable);
             }
@@ -684,6 +801,10 @@ final class NativePluginTile implements TileSource {
             stockTranslationY = nativeView.getTranslationY();
             addView(nativeView, new FrameLayout.LayoutParams(-1, -1));
             local.listen().invoke(owner, true);
+            // setListening(true) built the plug-in's live panel in this card (onCreateView).
+            LIVE_HOST.put(plugin, this);
+            PLUGIN_SIZES.put(plugin, span);
+            appliedSize = span;
             syncSize();
         }
 
@@ -695,10 +816,14 @@ final class NativePluginTile implements TileSource {
             alphaBaseline.clear();
             fadedViews.clear();
             setClipToOutline(false);
+            boolean live = LIVE_HOST.get(plugin) == this;
+            if (live) LIVE_HOST.remove(plugin);
             if (local != null) {
                 try {
                     if (owner != null) local.listen().invoke(owner, false);
-                    local.inject().invoke(plugin, new Object[]{null});
+                    // Only drop the host ability when this card held the live panel; otherwise it belongs to the
+                    // card on screen and clearing it breaks that card.
+                    if (live) local.inject().invoke(plugin, new Object[]{null});
                 } catch (ReflectiveOperationException | RuntimeException unavailable) {
                     Log.d(ControlCentreModule.TAG, "Unable to detach My Devices", unavailable);
                 }

@@ -238,6 +238,7 @@ final class NativeWidgets {
             if (intentBar != null) installIntentBarHooks(module, hooks);
             if (mediaAnimationFrame != null) {
                 hooks.add(module.hook(mediaAnimationFrame).intercept(chain -> {
+                    logExpandedPlayer(chain.getThisObject(), (float) chain.getArg(0));
                     Object source = mediaAnimationSource.get(chain.getThisObject());
                     if (layoutOf(source) == null && !largeAppearances.containsKey(source)) return chain.proceed();
                     drawingYamadaAnimation.set(true);
@@ -249,6 +250,67 @@ final class NativeWidgets {
                 }));
                 hooks.add(module.hook(mediaDebugEnabled).intercept(chain ->
                         Boolean.TRUE.equals(drawingYamadaAnimation.get()) ? false : chain.proceed()));
+            }
+        }
+
+        private boolean expandedPlayerLogged;
+
+        /**
+         * Once, when the stock media player first expands to full screen: logs the views the stock animator
+         * holds, so the rail media panel can host the stock expanded player.
+         */
+        private boolean expandSeen;
+
+        private void logExpandedPlayer(Object animator, float fraction) {
+            if (!expandSeen) {
+                expandSeen = true;
+                diag("expand hook fired, fraction=" + fraction + " animator=" + animator.getClass().getName());
+            }
+            if (expandedPlayerLogged || fraction < .99f) return;
+            expandedPlayerLogged = true;
+            try {
+                for (Class<?> type = animator.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+                    for (Field field : type.getDeclaredFields()) {
+                        if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+                        field.setAccessible(true);
+                        Object value = field.get(animator);
+                        String shown = value == null ? "null" : value.getClass().getName();
+                        if (value instanceof View view) {
+                            shown += " " + view.getWidth() + "x" + view.getHeight() + " " + idName(view)
+                                    + " parent=" + (view.getParent() == null ? null : view.getParent().getClass().getName());
+                            diag(field.getName() + " = " + shown);
+                            if (view instanceof ViewGroup group) logTree(group, 1);
+                        } else {
+                            diag(field.getName() + " = " + shown);
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                diag("unable to log: " + error);
+            }
+        }
+
+        private static void logTree(ViewGroup group, int depth) {
+            if (depth > 3) return;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                diag("  ".repeat(depth) + child.getClass().getName()
+                        + " " + idName(child) + " " + child.getWidth() + "x" + child.getHeight());
+                if (child instanceof ViewGroup inner) logTree(inner, depth + 1);
+            }
+        }
+
+        /** Goes to the LSPosed module log (ColorOS drops the module's own logcat lines). */
+        private static void diag(String message) {
+            ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                    "Expanded media: " + message, null);
+        }
+
+        private static String idName(View view) {
+            try {
+                return view.getId() == View.NO_ID ? "" : view.getResources().getResourceEntryName(view.getId());
+            } catch (RuntimeException missing) {
+                return "#" + Integer.toHexString(view.getId());
             }
         }
 
@@ -573,9 +635,17 @@ final class NativeWidgets {
         @Override public List<TileLayout.Span> resizeSizes() {
             return List.of(TileLayout.Span.TALL, TileLayout.Span.LARGE, TileLayout.Span.WIDE);
         }
-        @Override public boolean removable() { return false; }
+        @Override public boolean removable() { return removable; }
         @Override public boolean nativeTouch(TileLayout.Span span) { return true; }
         @Override public boolean nativeTouchOnKeyguard() { return brightness; }
+
+        private boolean removable;
+
+        /** On an extra rail panel the card is the panel's own: it can be removed there. */
+        Slider removableCard() {
+            removable = true;
+            return this;
+        }
         @Override public boolean reuseViewOnResize() { return true; }
 
         @Override public View resizeContent(View view) {
@@ -674,6 +744,102 @@ final class NativeWidgets {
                 else if (holder != null) api.setListening.invoke(holder, listening);
             } catch (ReflectiveOperationException error) {
                 Log.w(ControlCentreModule.TAG, "Unable to change native slider listening", error);
+            }
+        }
+    }
+
+    /**
+     * The brightness and volume sliders as one 2x2 card, like the stock "밝기 및 볼륨" card: on an extra rail panel
+     * they are added, moved and removed together. The main panel keeps them as two tiles of their own.
+     */
+    static final class SliderCard implements TileSource {
+        private final Slider brightness, volume;
+        private final Context context;
+        private final int gap;
+
+        SliderCard(Api api, Context context, Object model, SliderPair pair) {
+            this.context = context;
+            brightness = new Slider(api, context, model, true, pair).removableCard();
+            volume = new Slider(api, context, model, false, pair).removableCard();
+            gap = Math.round(12 * context.getResources().getDisplayMetrics().density);
+        }
+
+        @Override public String id() { return SystemControls.SLIDER_SPEC; }
+        @Override public TileLayout.Span defaultSize() { return TileLayout.Span.LARGE; }
+        @Override public TileLayout.Span allowedSize(TileLayout.Span proposed) { return TileLayout.Span.LARGE; }
+        @Override public List<TileLayout.Span> resizeSizes() { return List.of(TileLayout.Span.LARGE); }
+        @Override public boolean removable() { return true; }
+        @Override public boolean nativeTouch(TileLayout.Span span) { return true; }
+        @Override public boolean nativeTouchOnKeyguard() { return true; }
+
+        @Override public View createView(TileLayout.Span span) {
+            View bright = brightness.createView(TileLayout.Span.TALL);
+            if (bright == null) return null;
+            View sound = volume.createView(TileLayout.Span.TALL);
+            if (sound == null) {
+                brightness.releaseView(bright);
+                return null;
+            }
+            return new Pair(bright, sound, gap);
+        }
+
+        @Override public void start(Consumer<State> observer) {
+            brightness.start(state -> { });
+            volume.start(state -> { });
+            String language = context.getResources().getConfiguration().getLocales().get(0).getLanguage();
+            String label = language.equals("ko") ? "밝기 및 볼륨"
+                    : NativeTile.localized(context, "Brightness and volume", "Яркость и громкость");
+            observer.accept(new State(label, "", null, "☀︎", 0xff434b55, 1, false, false));
+        }
+
+        @Override public void stop() {
+            brightness.stop();
+            volume.stop();
+        }
+
+        @Override public void releaseView(View view) {
+            if (!(view instanceof Pair pair)) return;
+            pair.removeAllViews();
+            brightness.releaseView(pair.first);
+            volume.releaseView(pair.second);
+        }
+
+        void setRadius(View view, float radius, boolean squircle) {
+            if (!(view instanceof Pair pair)) return;
+            brightness.setRadius(pair.first, radius, squircle);
+            volume.setRadius(pair.second, radius, squircle);
+        }
+
+        /** The two slider frames side by side, with the grid's gap between them. */
+        private static final class Pair extends ViewGroup {
+            final View first, second;
+            private final int gap;
+
+            Pair(View first, View second, int gap) {
+                super(first.getContext());
+                this.first = first;
+                this.second = second;
+                this.gap = gap;
+                setClipChildren(false);
+                setClipToPadding(false);
+                addView(first);
+                addView(second);
+            }
+
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
+                int half = Math.max(0, (width - gap) / 2);
+                int exact = MeasureSpec.EXACTLY;
+                first.measure(MeasureSpec.makeMeasureSpec(half, exact), MeasureSpec.makeMeasureSpec(height, exact));
+                second.measure(MeasureSpec.makeMeasureSpec(half, exact), MeasureSpec.makeMeasureSpec(height, exact));
+                setMeasuredDimension(width, height);
+            }
+
+            @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+                int width = right - left, height = bottom - top;
+                int half = Math.max(0, (width - gap) / 2);
+                first.layout(0, 0, half, height);
+                second.layout(width - half, 0, width, height);
             }
         }
     }
@@ -994,6 +1160,76 @@ final class NativeWidgets {
             }
             invalidate();
             return handled;
+        }
+    }
+
+    /**
+     * A stock large (4x2) media player of its own, for the page rail's media panel. It keeps the stock glass
+     * material and updates itself like the player inside the media tile.
+     */
+    static final class StandalonePlayer {
+        private final Api api;
+        private final Object element, size;
+        final View view;
+
+        /** Rows of the stock player: 4 when the stock plugin made a 4x4 player, else 2. */
+        final int rows;
+
+        private StandalonePlayer(Api api, Object element, Object size, View view, int rows) {
+            this.api = api;
+            this.element = element;
+            this.size = size;
+            this.view = view;
+            this.rows = rows;
+        }
+
+        /** Asks the stock plugin for a 4x4 (expanded) player first, then for the 4x2 large player. */
+        static StandalonePlayer create(Api api, Object stub, Context context) {
+            StandalonePlayer tall = create(api, stub, context, 4);
+            return tall != null ? tall : create(api, stub, context, 2);
+        }
+
+        private static StandalonePlayer create(Api api, Object stub, Context context, int rows) {
+            api.inflatingLargePlayer.set(true);
+            try {
+                Object media = api.bindMedia.invoke(stub, "media", context);
+                Object size = api.mediaSize.newInstance(4, rows);
+                View view = (View) api.createMedia.invoke(media, size, true, true);
+                if (view == null || view.getParent() != null) return null;
+                if (MediaSeekbarAppearance.find(view, "oplus_media_panel_container_progress") instanceof ProgressBar seekbar) {
+                    var appearance = new MediaSeekbarAppearance(view, seekbar);
+                    api.largeAppearances.put(view, appearance);
+                    if (api.intentBar != null) {
+                        try {
+                            appearance.useIntentBar(api.intentBar);
+                        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                            Log.w(ControlCentreModule.TAG, "Rail media panel: native seekbar unavailable", unavailable);
+                        }
+                    }
+                    appearance.layoutControls(api.largeControls);
+                    if (api.setAnimationSeekbar != null) api.setAnimationSeekbar.invoke(view, appearance.animationBar());
+                }
+                Log.i(ControlCentreModule.TAG, "Rail media panel: stock 4x" + rows + " player");
+                return new StandalonePlayer(api, media, size, view, rows);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                Log.w(ControlCentreModule.TAG, "Unable to create a 4x" + rows + " rail media player", error);
+                return null;
+            } finally {
+                api.inflatingLargePlayer.remove();
+            }
+        }
+
+        void release() {
+            try {
+                var appearance = api.largeAppearances.remove(view);
+                if (appearance != null) {
+                    appearance.releaseIntentBar();
+                    if (api.setAnimationSeekbar != null) api.setAnimationSeekbar.invoke(view, appearance.animationBar());
+                }
+                api.recycleMedia.invoke(element, size, view);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                Log.w(ControlCentreModule.TAG, "Unable to release the rail media panel", error);
+            }
         }
     }
 

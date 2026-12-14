@@ -72,6 +72,32 @@ final class GridPreferences {
         preferences.edit().putInt("catalog_my_devices", size == null ? 0 : size.columns()).apply();
     }
 
+    /** Tiles of each extra rail panel (each panel its own list; a tile may be in several panels). */
+    List<List<String>> railPanels() {
+        List<List<String>> result = new ArrayList<>();
+        try {
+            JSONArray panels = new JSONArray(preferences.getString("rail_panels", "[]"));
+            for (int i = 0; i < panels.length() && result.size() < PageRail.MAX_EXTRA_PANELS; i++) {
+                JSONArray specs = panels.optJSONArray(i);
+                List<String> ids = new ArrayList<>();
+                for (int j = 0; specs != null && j < specs.length(); j++) {
+                    String id = specs.optString(j);
+                    if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
+                }
+                result.add(ids);
+            }
+        } catch (JSONException ignored) {
+            // A damaged list starts the rail without extra panels.
+        }
+        return result;
+    }
+
+    void saveRailPanels(List<List<String>> panels) {
+        JSONArray saved = new JSONArray();
+        for (List<String> ids : panels) saved.put(new JSONArray(ids));
+        preferences.edit().putString("rail_panels", saved.toString()).apply();
+    }
+
     TileLayout.Span pluginSize(String id, TileLayout.Span fallback) {
         int columns = preferences.getInt("plugin_width_" + id, 0);
         return switch (columns) {
@@ -122,6 +148,35 @@ final class GridPreferences {
             throw new IllegalStateException(impossible);
         }
         preferences.edit().putString("folders", saved.toString()).apply();
+    }
+
+    /** Size of each tile inside its folder (member id to size); tiles without an entry use the default size. */
+    Map<String, TileLayout.Span> folderMemberSizes() {
+        Map<String, TileLayout.Span> result = new HashMap<>();
+        try {
+            JSONObject saved = new JSONObject(preferences.getString("folder_member_sizes", "{}"));
+            saved.keys().forEachRemaining(id -> {
+                String value = saved.optString(id);
+                for (TileLayout.Span span : TileLayout.FOLDER_SIZES) {
+                    if ((span.columns() + "x" + span.rows()).equals(value)) result.put(id, span);
+                }
+            });
+        } catch (JSONException ignored) {
+            // A damaged list means every tile uses the default folder size.
+        }
+        return result;
+    }
+
+    void saveFolderMemberSizes(Map<String, TileLayout.Span> sizes) {
+        JSONObject saved = new JSONObject();
+        try {
+            for (var entry : sizes.entrySet()) {
+                saved.put(entry.getKey(), entry.getValue().columns() + "x" + entry.getValue().rows());
+            }
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        preferences.edit().putString("folder_member_sizes", saved.toString()).apply();
     }
 
     void setFolderPosition(String id, TileLayout.Position position) {
