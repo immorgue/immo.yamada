@@ -2,13 +2,22 @@ package immo.controlcentre;
 
 import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
+import android.os.Looper;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import io.github.libxposed.api.XposedInterface.HookHandle;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * The corner setting on the stock My Devices card. Its background is the device plug-in's own PluginDrawable, not a
@@ -26,86 +35,177 @@ final class DeviceCardCorners {
             "NoDeviceEntranceCardView", "no_device_constraintLayout");
     private static final Map<String, Method> METHODS = new HashMap<>();
 
+    /** The stock methods that set the background up or paint it again, always as a capsule. */
+    private static final Set<String> STOCK_UPDATES = Set.of(
+            "g", "h", "onAttachedToWindow", "setBlurDrawable", "setCornerRadiusToDrawable");
+    /** The container of each card in our grid, for the stock updates that arrive between two frames. */
+    private static final Map<View, DeviceCardCorners> OWNERS = new WeakHashMap<>();
+    private static boolean working;
+
     private record Clip(ViewOutlineProvider stock, ViewOutlineProvider custom, Drawable drawable, float radius) {}
 
-    private View card, inner;
-    private Drawable painted;
-    private float paintedRadius;
-    private Clip cardClip, innerClip;
-    private boolean applied;
-    private String lastTrace;
+    private static final class Card {
+        private View inner;
+        private Drawable painted;
+        private float radius;
+        private int width, height;
+        private Clip outerClip, innerClip;
+        private boolean applied;
+        private String status = "new";
+    }
 
-    /** Called before every draw: the plug-in builds a new card or background when its state or theme changes. */
+    /** While the plug-in switches between its 2x1 and 4x1 card both are in the tree, so every card is kept. */
+    private final Map<View, Card> cards = new LinkedHashMap<>();
+    private View root;
+    private float fraction = -1;
+    private String lastTrace;
+    private int traces;
+
+    static void install(ControlCentreModule module, ClassLoader loader, List<HookHandle> hooks) {
+        int hooked = 0;
+        List<String> names = new ArrayList<>(INNER_IDS.keySet());
+        names.add("d"); // the cards' common base class
+        for (String name : names) {
+            Class<?> type;
+            try {
+                type = loader.loadClass(PREFIX + name);
+            } catch (ClassNotFoundException | LinkageError missing) {
+                continue;
+            }
+            for (Method method : type.getDeclaredMethods()) {
+                if (!STOCK_UPDATES.contains(method.getName())
+                        || (method.getModifiers() & (Modifier.ABSTRACT | Modifier.STATIC)) != 0) continue;
+                try {
+                    hooks.add(module.hook(method).intercept(chain -> {
+                        Object result = chain.proceed();
+                        if (chain.getThisObject() instanceof View card) stockUpdated(card);
+                        return result;
+                    }));
+                    hooked++;
+                } catch (RuntimeException | LinkageError unavailable) {
+                    ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                            "My Devices corner: cannot follow " + name + "." + method.getName(), unavailable);
+                }
+            }
+        }
+        ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG,
+                "My Devices corner: following " + hooked + " stock card updates", null);
+    }
+
+    /**
+     * The stock card has just painted its capsule again. The path still reports our radius then, so a check before
+     * the next draw cannot see it; put the corner back right here.
+     */
+    private static void stockUpdated(View view) {
+        if (working || innerId(view) == null || Looper.myLooper() != Looper.getMainLooper()) return;
+        for (Object current = view; current instanceof View parent; current = parent.getParent()) {
+            DeviceCardCorners owner = OWNERS.get(parent);
+            if (owner == null) continue;
+            Card card = owner.cards.computeIfAbsent(view, ignored -> new Card());
+            card.painted = null;
+            owner.apply(view, card);
+            return;
+        }
+    }
+
+    /** Called before every draw: the plug-in builds new cards and backgrounds when its state, size or theme changes. */
     void update(View root, float fraction) {
         // Unset and 100% are the stock capsule.
         if (root == null || fraction < 0 || fraction >= 1) {
             restore();
             return;
         }
+        if (this.root != root) {
+            restore();
+            this.root = root;
+            OWNERS.put(root, this);
+        }
+        this.fraction = fraction;
+        List<View> found = new ArrayList<>(2);
+        find(root, found);
+        cards.entrySet().removeIf(entry -> {
+            if (found.contains(entry.getKey())) return false;
+            unclip(entry.getKey(), entry.getValue());
+            return true;
+        });
+        for (View view : found) apply(view, cards.computeIfAbsent(view, ignored -> new Card()));
+        traceCards();
+    }
+
+    private void apply(View view, Card card) {
+        boolean nested = working;
+        working = true;
         try {
-            if (card == null || !isInside(card, root)) {
-                release(false);
-                card = find(root);
-                inner = card == null ? null : innerOf(card);
+            // Looked up until it is there: a card can be in the tree before its content is.
+            if (card.inner == null) card.inner = innerOf(view);
+            View inner = card.inner;
+            if (inner == null || inner.getWidth() <= 0 || inner.getHeight() <= 0) {
+                card.status = inner == null ? "no content yet" : "not laid out yet";
+                return;
             }
-            if (card == null || inner == null || inner.getWidth() <= 0 || inner.getHeight() <= 0) return;
-            float radius = Math.min(inner.getWidth(), inner.getHeight()) * .5f * fraction;
             Drawable background = inner.getBackground();
-            if (background == null) return;
-            Drawable blur = (Drawable) call(card, "getBlurDrawable");
-            if (blur == background) {
-                paint(blur, radius);
-            } else {
-                // Without blur the plug-in fills a plain rectangle and only the outline rounds it.
-                blur = null;
+            if (background == null) {
+                card.status = "no background yet";
+                return;
             }
-            applied = true;
-            cardClip = clip(card, cardClip, blur, radius);
-            innerClip = clip(inner, innerClip, blur, radius);
-            trace("My Devices corner: " + card.getClass().getSimpleName() + " " + inner.getWidth() + "x"
-                    + inner.getHeight() + " radius " + Math.round(radius) + " px, "
-                    + (blur == null ? "outline only" : blur.getClass().getSimpleName()));
+            float radius = Math.min(inner.getWidth(), inner.getHeight()) * .5f * fraction;
+            Drawable blur = (Drawable) call(view, "getBlurDrawable");
+            // Without blur the plug-in fills a plain rectangle and only the outline rounds it.
+            if (blur != background) blur = null;
+            if (blur != null) paint(card, blur, radius);
+            card.applied = true;
+            card.outerClip = clip(view, card.outerClip, blur, radius);
+            card.innerClip = clip(inner, card.innerClip, blur, radius);
+            card.status = "radius " + Math.round(radius) + " px, "
+                    + (blur == null ? "outline only" : blur.getClass().getSimpleName());
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             Throwable cause = unavailable instanceof InvocationTargetException ? unavailable.getCause() : unavailable;
-            trace("My Devices corner unavailable: " + cause);
+            card.status = "unavailable: " + cause;
+        } finally {
+            working = nested;
         }
     }
 
     /** Back to the stock capsule, before the card returns to the stock panel or when the setting is cleared. */
-    void restore() { release(true); }
-
-    /** {@code redraw} is false for a card the plug-in has already thrown away. */
-    private void release(boolean redraw) {
-        View view = card, content = inner;
-        boolean changed = applied;
-        Clip outer = cardClip, nested = innerClip;
-        card = inner = null;
-        painted = null;
-        cardClip = innerClip = null;
-        applied = false;
-        if (!changed || view == null) return;
-        unclip(view, outer);
-        unclip(content, nested);
-        if (!redraw) return;
+    void restore() {
+        if (root != null) OWNERS.remove(root);
+        root = null;
+        fraction = -1;
+        if (cards.isEmpty()) return;
+        boolean nested = working;
+        working = true;
         try {
-            // The card's own background update: it picks the shape for the current theme and blur state.
-            call(view, "g");
-        } catch (ReflectiveOperationException | RuntimeException unavailable) {
-            trace("My Devices corner: stock shape comes back with the next stock update (" + unavailable + ")");
+            for (Map.Entry<View, Card> entry : cards.entrySet()) {
+                unclip(entry.getKey(), entry.getValue());
+                if (!entry.getValue().applied) continue;
+                try {
+                    // The card's own background update: it picks the shape for the current theme and blur state.
+                    call(entry.getKey(), "g");
+                } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                    // The stock shape comes back with the next stock update.
+                }
+            }
+        } finally {
+            working = nested;
         }
+        cards.clear();
     }
 
-    private void paint(Drawable drawable, float radius) throws ReflectiveOperationException {
+    private static void paint(Card card, Drawable drawable, float radius) throws ReflectiveOperationException {
         Object path = call(drawable, "getPathProvider");
         float current = path == null ? -1 : ((Number) call(path, "getCornerRadius", drawable)).floatValue();
         boolean same = Math.abs(current - radius) < .1f;
-        if (same && painted == drawable && Math.abs(paintedRadius - radius) < .1f) return;
+        int width = drawable.getBounds().width(), height = drawable.getBounds().height();
+        if (same && card.painted == drawable && Math.abs(card.radius - radius) < .1f
+                && card.width == width && card.height == height) return;
         if (!same) call(drawable, "setCornerRadius", radius, SMOOTH_WEIGHT);
-        // A new PluginDrawable does not pass an equal radius on to its blur, so the path is always rebuilt here.
+        // A PluginDrawable does not pass an equal radius on to its blur, so the path is always rebuilt here.
         call(drawable, "invalidatePath");
         drawable.invalidateSelf();
-        painted = drawable;
-        paintedRadius = radius;
+        card.painted = drawable;
+        card.radius = radius;
+        card.width = width;
+        card.height = height;
     }
 
     private static Clip clip(View view, Clip previous, Drawable drawable, float radius) {
@@ -130,28 +230,23 @@ final class DeviceCardCorners {
         return new Clip(stock, custom, drawable, radius);
     }
 
+    private static void unclip(View view, Card card) {
+        unclip(view, card.outerClip);
+        unclip(card.inner, card.innerClip);
+    }
+
     private static void unclip(View view, Clip clip) {
         if (view != null && clip != null && view.getOutlineProvider() == clip.custom()) {
             view.setOutlineProvider(clip.stock());
         }
     }
 
-    private static boolean isInside(View view, View root) {
-        for (Object current = view; current instanceof View parent; current = parent.getParent()) {
-            if (current == root) return true;
+    private static void find(View view, List<View> found) {
+        if (innerId(view) != null) {
+            found.add(view);
+        } else if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) find(group.getChildAt(i), found);
         }
-        return false;
-    }
-
-    private static View find(View view) {
-        if (innerId(view) != null) return view;
-        if (view instanceof ViewGroup group) {
-            for (int i = 0; i < group.getChildCount(); i++) {
-                View found = find(group.getChildAt(i));
-                if (found != null) return found;
-            }
-        }
-        return null;
     }
 
     private static String innerId(View view) {
@@ -198,9 +293,21 @@ final class DeviceCardCorners {
         return true;
     }
 
-    private void trace(String message) {
+    /** LSPosed log, when what is on the cards changes: which cards are there and whether the corner is on them. */
+    private void traceCards() {
+        if (traces >= 60) return;
+        StringBuilder text = new StringBuilder("My Devices corner:");
+        if (cards.isEmpty()) text.append(" no stock card");
+        for (Map.Entry<View, Card> entry : cards.entrySet()) {
+            View view = entry.getKey();
+            text.append(" [").append(view.getClass().getSimpleName()).append(' ').append(view.getWidth()).append('x')
+                    .append(view.getHeight()).append(view.isShown() ? "" : " hidden").append(", ")
+                    .append(entry.getValue().status).append(']');
+        }
+        String message = text.toString();
         if (message.equals(lastTrace)) return;
         lastTrace = message;
-        RailPanel.trace(message);
+        traces++;
+        ControlCentreModule.moduleLog(Log.INFO, ControlCentreModule.TAG, message, null);
     }
 }

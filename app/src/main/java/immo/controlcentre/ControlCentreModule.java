@@ -143,6 +143,7 @@ public final class ControlCentreModule extends XposedModule {
             installRecommendedCatalog(api, hooks);
             installCatalogOverflow(api, hooks);
             installPluginEditing(api, hooks);
+            DeviceCardCorners.install(this, loader, hooks);
             try {
                 // Always on: only acts when a theme ships an oversized icon into the "my devices" panel.
                 DeviceIconSizeGuard.install(this, hooks);
