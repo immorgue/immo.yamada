@@ -314,7 +314,7 @@ final class NativeTile implements TileSource {
                             boolean smooth)
                 throws ReflectiveOperationException {
             if (!(drawable instanceof Drawable target)) return fallback;
-            Object current = getPath.invoke(target);
+            Object current = persistentPath(target);
             Override saved = overrides.get(target);
             Object stock = saved != null && saved.custom() == current ? saved.stock() : current;
             if (requested < 0 && (square || smooth)) {
@@ -344,9 +344,60 @@ final class NativeTile implements TileSource {
             else if (smooth || smoothness == null) smoothness = 3f;
             Object custom = rounded.newInstance(requested, smoothness);
             set(target, custom);
-            overrides.put(target, new Override(stock, custom, requested, circular));
+            // The stock setter can keep an equal provider it already had: remember the one that is really there.
+            overrides.put(target, new Override(stock, persistentPath(target), requested, circular));
             return requested;
         }
+
+        /** Per drawable class: the field with its path delegate and that delegate's lasting path; empty if it has none. */
+        private final Map<Class<?>, Field[]> lastingPaths = new WeakHashMap<>();
+
+        /** The drawable's lasting path. getPathProvider() can be the temporary one of a press or deform animation. */
+        private Object persistentPath(Drawable target) throws ReflectiveOperationException {
+            Field[] fields = lastingPaths.get(target.getClass());
+            if (fields == null) {
+                fields = new Field[0];
+                try {
+                    Field delegate = inherited(target.getClass(), "delegate");
+                    Object value = delegate.get(target);
+                    if (value != null) fields = new Field[]{delegate, inherited(value.getClass(), "pathProvider")};
+                } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                    Log.d(ControlCentreModule.TAG, "No separate lasting tile path", unavailable);
+                }
+                lastingPaths.put(target.getClass(), fields);
+            }
+            if (fields.length == 2) {
+                Object value = fields[0].get(target);
+                if (fields[1].getDeclaringClass().isInstance(value)) return fields[1].get(value);
+            }
+            return getPath.invoke(target);
+        }
+
+        private static Field inherited(Class<?> type, String name) throws NoSuchFieldException {
+            for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+                try {
+                    return ControlCentreModule.field(current, name);
+                } catch (NoSuchFieldException notHere) {
+                    // Declared further up.
+                }
+            }
+            throw new NoSuchFieldException(type.getName() + "." + name);
+        }
+
+        /** The plate behind a tile icon; a negative radius puts the stock circle back. */
+        void shapePlate(Drawable plate, float requested, float half) throws ReflectiveOperationException {
+            apply(plate, requested, half, false, false, requested >= 0);
+        }
+
+        /** Whether the stock tile has put its own outline back over ours (or never got ours). */
+        boolean lost(Drawable target) throws ReflectiveOperationException {
+            Object lasting = persistentPath(target);
+            if (getPath.invoke(target) != lasting) return false; // mid-animation: checked again when it ends
+            Override saved = overrides.get(target);
+            return saved == null || saved.custom() != lasting;
+        }
+
+        boolean handles(Drawable drawable) { return setPath.getDeclaringClass().isInstance(drawable); }
 
         private void set(Drawable target, Object provider) throws ReflectiveOperationException {
             setPath.invoke(target, provider);
@@ -521,6 +572,30 @@ final class NativeTile implements TileSource {
             return api.outline.apply(shape, capsule ? half : requested, fallback, square, capsule, wide);
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             return requested < 0 ? fallback : requested;
+        }
+    }
+
+    /** The stock tile rebuilds its outline on its own updates, after our layout: true when ours has to go back on. */
+    boolean cornerLost(View renderer) {
+        if (renderer == null || api.outline == null || renderer.getWidth() <= 0) return false;
+        try {
+            return api.outline.lost((Drawable) api.outline.transition.invoke(renderer));
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private final TileIconCorners iconCorners = new TileIconCorners();
+
+    /** The round plate behind the icon of a wide or large tile, in the tile's shape; negative is the stock circle. */
+    void iconCorner(View renderer, float fraction) {
+        if (renderer == null || api.outline == null || isThreeStageView(renderer)) return;
+        try {
+            if (api.tileIcon.invoke(renderer) instanceof View icon) {
+                iconCorners.apply(icon, resizeContent(renderer), api.outline, fraction);
+            }
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            Log.d(ControlCentreModule.TAG, "Tile icon plate unavailable", unavailable);
         }
     }
 
