@@ -1,6 +1,7 @@
 package immo.controlcentre;
 
 import android.content.Context;
+import android.graphics.Outline;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
 import android.media.AudioManager;
@@ -13,6 +14,7 @@ import android.util.Log;
 import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -341,7 +343,9 @@ final class NativeTile implements TileSource {
             }
             Float smoothness = stock == null ? null : (Float) weight.invoke(stock, target);
             if (circular) smoothness = null;
-            else if (smooth || smoothness == null) smoothness = 3f;
+            // A stock capsule's weight (1) draws a capsule whatever the radius is, so a smaller corner never keeps it.
+            else if (smooth || smoothness == null || smoothness <= 1f && requested
+                    < Math.min(target.getBounds().width(), target.getBounds().height()) / 2f - .5f) smoothness = 3f;
             Object custom = rounded.newInstance(requested, smoothness);
             set(target, custom);
             // The stock setter can keep an equal provider it already had: remember the one that is really there.
@@ -395,6 +399,40 @@ final class NativeTile implements TileSource {
             if (getPath.invoke(target) != lasting) return false; // mid-animation: checked again when it ends
             Override saved = overrides.get(target);
             return saved == null || saved.custom() != lasting;
+        }
+
+        private record Clip(ViewOutlineProvider stock, ViewOutlineProvider custom, Drawable drawable, Object path) {}
+        private final Map<View, Clip> clips = new WeakHashMap<>();
+
+        /** A stock view that also clips itself to its own outline has to clip to the drawable's corner instead. */
+        void clipTo(View view, Object drawable, boolean custom) throws ReflectiveOperationException {
+            if (view == null) return;
+            Clip previous = clips.get(view);
+            boolean owned = previous != null && view.getOutlineProvider() == previous.custom();
+            if (!custom || !(drawable instanceof Drawable shape)) {
+                clips.remove(view);
+                if (owned) view.setOutlineProvider(previous.stock());
+                return;
+            }
+            if (!view.getClipToOutline()) return;
+            Object path = persistentPath(shape);
+            if (owned && previous.drawable() == shape && previous.path() == path) return;
+            ViewOutlineProvider stock = owned ? previous.stock() : view.getOutlineProvider();
+            ViewOutlineProvider provider = new ViewOutlineProvider() {
+                @java.lang.Override public void getOutline(View target, Outline outline) {
+                    try {
+                        if (getPath.invoke(shape) instanceof ViewOutlineProvider current) {
+                            current.getOutline(target, outline);
+                            return;
+                        }
+                    } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                        // Without its path the view keeps its stock outline.
+                    }
+                    if (stock != null) stock.getOutline(target, outline);
+                }
+            };
+            view.setOutlineProvider(provider);
+            clips.put(view, new Clip(stock, provider, shape, path));
         }
 
         boolean handles(Drawable drawable) { return setPath.getDeclaringClass().isInstance(drawable); }

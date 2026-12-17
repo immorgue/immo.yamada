@@ -4752,6 +4752,12 @@ final class TileGrid extends ViewGroup {
                 preview.keepCorners();
                 return;
             }
+            if (source instanceof NativeWidgets.Media media && nativeView != null) {
+                if (appearance.radiusFraction(TileLayout.Span.SMALL) >= 0 && media.cornerLost(nativeView)) {
+                    applyTileCorners();
+                }
+                return;
+            }
             if (!(source instanceof NativeTile tile)) return;
             boolean lost = false;
             for (int i = 0; i < renderers.length && !lost; i++) {
@@ -4786,7 +4792,8 @@ final class TileGrid extends ViewGroup {
             // corner at 2x2. It moves with the finger while resizing.
             final float shapeCorner = corner;
             TileLayout.Span current = this == gesture && resizing ? snap : renderedSpan;
-            float requested = source instanceof FolderSource ? folderRadius(getWidth(), bodyHeight)
+            // The media card, like a folder, takes the plain tiles' corner.
+            float requested = source instanceof FolderSource || source instanceof NativeWidgets.Media ? folderRadius(getWidth(), bodyHeight)
                     : current == null ? -1 : rendererRadius(current, getWidth(), bodyHeight);
             float configuredWideRadius = rendererRadius(TileLayout.Span.WIDE, getWidth(), bodyHeight);
             wideRadius = configuredWideRadius < 0 ? bodyHeight / 2f : configuredWideRadius;
@@ -4800,9 +4807,11 @@ final class TileGrid extends ViewGroup {
                     boolean ownSize = i == 0 && renderer.getWidth() > 0 && renderer.getHeight() > 0;
                     float radius = rendererRadius(span, ownSize ? renderer.getWidth() : getWidth(),
                             ownSize ? renderer.getHeight() : bodyHeight);
-                    float wideFraction = span.equals(TileLayout.Span.WIDE) ? rendererFraction(span) : -1;
+                    // 4x1 is the stock 2x1 view laid out wider, so it needs the same smooth corner as 2x1.
+                    boolean wide = span.rows() == 1 && span.columns() > 1;
+                    float wideFraction = wide ? rendererFraction(span) : -1;
                     float applied = tile.cornerRadius(renderer, radius, corner, span.equals(TileLayout.Span.LARGE),
-                            wideFraction, span.equals(TileLayout.Span.WIDE) && !tile.isThreeStageRinger());
+                            wideFraction, wide && !tile.isThreeStageRinger());
                     if (renderer == nativeView) corner = applied;
                 }
                 applyCompactIconScale(rendererContent[0], renderers[0]);
