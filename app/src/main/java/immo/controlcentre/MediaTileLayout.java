@@ -98,6 +98,15 @@ final class MediaTileLayout extends FrameLayout {
         if (fade) title.setFadingEdgeLength(dp(12));
     }
 
+    android.graphics.Bitmap artworkFor(CharSequence track) {
+        if (TextUtils.isEmpty(track) || !(elements[TITLE] instanceof TextView title)
+                || !TextUtils.equals(track, title.getText())
+                || !(elements[COVER] instanceof android.widget.ImageView cover)
+                || !(cover.getDrawable() instanceof android.graphics.drawable.BitmapDrawable drawable)) return null;
+        android.graphics.Bitmap bitmap = drawable.getBitmap();
+        return bitmap != null && !bitmap.isRecycled() ? bitmap : null;
+    }
+
     private void ensureLarge() {
         if (triedLarge) return;
         triedLarge = true;
@@ -111,10 +120,32 @@ final class MediaTileLayout extends FrameLayout {
 
     float applyRadius(NativeTile.NativeOutline outline, java.lang.reflect.Method background,
                       float requested, float fallback) throws ReflectiveOperationException {
-        float normal = outline.apply(background.invoke(player), requested, fallback);
+        float normal = applyRadius(outline, player, background.invoke(player), requested, fallback);
         if (large == null) return normal;
-        float expanded = outline.apply(background.invoke(large), requested, fallback);
+        float expanded = applyRadius(outline, large, background.invoke(large), requested, fallback);
         return showingStockLarge ? expanded : normal;
+    }
+
+    private float applyRadius(NativeTile.NativeOutline outline, View panel, Object drawable, float requested,
+                              float fallback) throws ReflectiveOperationException {
+        float applied = outline.apply(drawable, requested, fallback);
+        outline.clipTo(panel, drawable, requested >= 0);
+        try {
+            if (panel.getClass().getMethod("getBg").invoke(panel) instanceof View backdrop && backdrop != panel) {
+                outline.clipTo(backdrop, drawable, requested >= 0);
+            }
+        } catch (NoSuchMethodException noBackdrop) {
+            // The panel draws its background itself.
+        }
+        return applied;
+    }
+
+    /** The stock player rebuilds its outline with its own updates (track, artwork, theme). */
+    boolean cornerLost(NativeTile.NativeOutline outline, java.lang.reflect.Method background)
+            throws ReflectiveOperationException {
+        return background.invoke(player) instanceof android.graphics.drawable.Drawable normal && outline.lost(normal)
+                || large != null && background.invoke(large) instanceof android.graphics.drawable.Drawable expanded
+                && outline.lost(expanded);
     }
 
     boolean excludesFromLaunch(View view) {
