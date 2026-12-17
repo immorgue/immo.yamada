@@ -325,7 +325,8 @@ final class NativePluginTile implements TileSource {
     }
 
     /** The corner setting for this card's size, 0..1 of half its height; negative keeps the stock capsule. */
-    void setCornerFraction(View view, float fraction) {
+    void setCornerFraction(View view, float fraction, int gap) {
+        if (view instanceof Host tile) tile.gridGap = gap;
         if (!(view instanceof Host host) || host.cornerFraction == fraction) return;
         host.cornerFraction = fraction;
         host.invalidateOutline();
@@ -346,9 +347,14 @@ final class NativePluginTile implements TileSource {
         private boolean editing;
         private ResizePreview resizePreview;
         private float cornerFraction = -1;
+        private int gridGap;
         private final DeviceCardCorners corners = new DeviceCardCorners();
+        private final DeviceCardGrid cardGrid = new DeviceCardGrid();
         private android.view.ViewTreeObserver cornerObserver;
         private final android.view.ViewTreeObserver.OnPreDrawListener cornerUpdate = () -> {
+            if (tile instanceof ViewGroup cards && resizePreview == null) {
+                cardGrid.update(cards, getWidth(), getHeight(), Host.this.requestedSize.columns(), gridGap);
+            }
             corners.update(tile, cornerFraction);
             return true;
         };
@@ -832,6 +838,7 @@ final class NativePluginTile implements TileSource {
         void restore() {
             if (tile == null && owner == null) return;
             corners.restore();
+            cardGrid.restore();
             View nativeView = tile;
             resizePreview = null;
             guardWindows = 0;

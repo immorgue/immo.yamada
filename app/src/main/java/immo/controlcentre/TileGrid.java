@@ -4831,7 +4831,7 @@ final class TileGrid extends ViewGroup {
                 slider.setRadius(nativeView, requested, current.equals(TileLayout.Span.TALL)
                         && fraction >= 0 && fraction < 1);
             } else if (source instanceof NativePluginTile plugin && nativeView != null) {
-                plugin.setCornerFraction(nativeView, appearance.radiusFraction(current));
+                plugin.setCornerFraction(nativeView, appearance.radiusFraction(current), gap);
             }
             if (requested >= 0) corner = requested;
             if (compactSurface != null && compactSurface.getParent() == material && source instanceof NativeTile tile) {

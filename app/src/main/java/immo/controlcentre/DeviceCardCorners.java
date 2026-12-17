@@ -241,7 +241,13 @@ final class DeviceCardCorners {
         }
     }
 
-    private static void find(View view, List<View> found) {
+    /** Grid columns of a stock card: a device or the entrance is square or 2x1, the empty one is 4x1. */
+    static int columns(View card) {
+        String name = card.getClass().getSimpleName();
+        return name.startsWith("Square") ? 1 : name.startsWith("Rectangle") ? 2 : 4;
+    }
+
+    static void find(View view, List<View> found) {
         if (innerId(view) != null) {
             found.add(view);
         } else if (view instanceof ViewGroup group) {
@@ -254,7 +260,7 @@ final class DeviceCardCorners {
         return name.startsWith(PREFIX) ? INNER_IDS.get(name.substring(PREFIX.length())) : null;
     }
 
-    private static View innerOf(View card) {
+    static View innerOf(View card) {
         int id = card.getResources().getIdentifier(innerId(card), "id", "com.android.systemui");
         return id == 0 ? null : card.findViewById(id);
     }
