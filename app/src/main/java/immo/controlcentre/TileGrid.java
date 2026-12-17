@@ -4239,7 +4239,8 @@ final class TileGrid extends ViewGroup {
                 }
                 @Override protected void dispatchDraw(Canvas canvas) {
                     if (source instanceof NativeTile && (TileLayout.Span.LARGE.equals(renderedSpan)
-                            || TileLayout.Span.WIDE.equals(renderedSpan))) applyTileCorners();
+                            || TileLayout.Span.WIDE.equals(renderedSpan)
+                            || inFolderPanel && renderers[0] != null)) applyTileCorners();
                     if (inFolderPanel && source instanceof NativeTile tile) {
                         for (View renderer : renderers) tile.applyFolderStroke(renderer, folderStrokeEnabled);
                         tile.applyFolderStroke(compactSurface, folderStrokeEnabled);
@@ -4720,7 +4721,11 @@ final class TileGrid extends ViewGroup {
                     View renderer = renderers[i];
                     if (renderer == null) continue;
                     TileLayout.Span span = TileLayout.SIZES.get(i);
-                    float radius = configuredRadius(span, getWidth(), bodyHeight);
+                    // The 1x1 renderer that a folder member folds into (and a resize grows from) is smaller than the
+                    // tile around it: with the tile's size a 2x2 member got twice the radius and folded as a circle.
+                    boolean ownSize = i == 0 && renderer.getWidth() > 0 && renderer.getHeight() > 0;
+                    float radius = configuredRadius(span, ownSize ? renderer.getWidth() : getWidth(),
+                            ownSize ? renderer.getHeight() : bodyHeight);
                     float wideFraction = span.equals(TileLayout.Span.WIDE) ? appearance.radiusFraction(span) : -1;
                     float applied = tile.cornerRadius(renderer, radius, corner, span.equals(TileLayout.Span.LARGE),
                             wideFraction, span.equals(TileLayout.Span.WIDE) && !tile.isThreeStageRinger());
