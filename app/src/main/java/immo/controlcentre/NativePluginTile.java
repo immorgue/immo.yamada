@@ -324,6 +324,14 @@ final class NativePluginTile implements TileSource {
         }
     }
 
+    /** The corner setting for this card's size, 0..1 of half its height; negative keeps the stock capsule. */
+    void setCornerFraction(View view, float fraction) {
+        if (!(view instanceof Host host) || host.cornerFraction == fraction) return;
+        host.cornerFraction = fraction;
+        host.invalidateOutline();
+        host.invalidate();
+    }
+
     private record ResizePreview(int startWidth, int endWidth) {}
 
     private final class Host extends FrameLayout {
@@ -337,6 +345,13 @@ final class NativePluginTile implements TileSource {
         private String lastGeometry, lastFit;
         private boolean editing;
         private ResizePreview resizePreview;
+        private float cornerFraction = -1;
+        private final DeviceCardCorners corners = new DeviceCardCorners();
+        private android.view.ViewTreeObserver cornerObserver;
+        private final android.view.ViewTreeObserver.OnPreDrawListener cornerUpdate = () -> {
+            corners.update(tile, cornerFraction);
+            return true;
+        };
         private float previewScale = 1f, previewOffsetX, previewOffsetY;
         private int previewFixedWidth;
         // Fade guard: alpha of every view in the stock card right before setNewSize(), plus the
@@ -370,7 +385,7 @@ final class NativePluginTile implements TileSource {
                     RectF r = capsuleRect(new RectF(), 0f);
                     if (r.width() > 0 && r.height() > 0) {
                         outline.setRoundRect(Math.round(r.left), Math.round(r.top), Math.round(r.right),
-                                Math.round(r.bottom), r.height() / 2f);
+                                Math.round(r.bottom), capsuleRadius(r));
                     }
                 }
             });
@@ -508,6 +523,11 @@ final class NativePluginTile implements TileSource {
             return out;
         }
 
+        private float capsuleRadius(RectF bounds) {
+            float half = Math.min(bounds.width(), bounds.height()) / 2f;
+            return cornerFraction < 0 ? half : half * Math.min(1, cornerFraction);
+        }
+
         private void readCardInsets() {
             cardHeight = 0;
             CardMetrics metrics = api.cardMetrics();
@@ -537,7 +557,8 @@ final class NativePluginTile implements TileSource {
             if (resizePreview == null) return;
             // The stock rim is cut off with the clipped card; redraw it along the live capsule.
             capsuleRect(rimBounds, rim.getStrokeWidth() / 2f);
-            canvas.drawRoundRect(rimBounds, rimBounds.height() / 2f, rimBounds.height() / 2f, rim);
+            float radius = capsuleRadius(rimBounds);
+            canvas.drawRoundRect(rimBounds, radius, radius, rim);
         }
 
         @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
@@ -810,6 +831,7 @@ final class NativePluginTile implements TileSource {
 
         void restore() {
             if (tile == null && owner == null) return;
+            corners.restore();
             View nativeView = tile;
             resizePreview = null;
             guardWindows = 0;
@@ -858,7 +880,15 @@ final class NativePluginTile implements TileSource {
             appliedSize = null;
         }
 
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            cornerObserver = getViewTreeObserver();
+            cornerObserver.addOnPreDrawListener(cornerUpdate);
+        }
+
         @Override protected void onDetachedFromWindow() {
+            if (cornerObserver != null && cornerObserver.isAlive()) cornerObserver.removeOnPreDrawListener(cornerUpdate);
+            cornerObserver = null;
             restore();
             super.onDetachedFromWindow();
         }
